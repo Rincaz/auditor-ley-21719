@@ -16,12 +16,24 @@
   const intro = $('intro');
 
   const CIRCUMFERENCE = 377; // 2 * PI * r (r = 60)
+  // Las clases de Tailwind van completas y literales para que el compilador las detecte.
   const STATUS = {
-    ok: { icon: '✓', tag: 'Cumple', count: 'Cumple' },
-    partial: { icon: '!', tag: 'Parcial', count: 'Parcial' },
-    fail: { icon: '✕', tag: 'No cumple', count: 'No cumple' },
-    na: { icon: '–', tag: 'No evaluado', count: 'No evaluado' },
+    ok: { icon: '✓', tag: 'Cumple', count: 'Cumple', chip: 'bg-ok-bg text-ok' },
+    partial: { icon: '!', tag: 'Parcial', count: 'Parcial', chip: 'bg-partial-bg text-partial' },
+    fail: { icon: '✕', tag: 'No cumple', count: 'No cumple', chip: 'bg-fail-bg text-fail' },
+    na: { icon: '–', tag: 'No evaluado', count: 'No evaluado', chip: 'bg-na-bg text-na' },
   };
+  // Color del resultado según el nivel de cumplimiento.
+  const LEVEL_TONE = {
+    'very-high': { stroke: 'stroke-ok', text: 'text-ok' },
+    high: { stroke: 'stroke-ok', text: 'text-ok' },
+    medium: { stroke: 'stroke-partial', text: 'text-partial' },
+    low: { stroke: 'stroke-fail', text: 'text-fail' },
+    'very-low': { stroke: 'stroke-fail', text: 'text-fail' },
+  };
+  const NEUTRAL_TONE = { stroke: 'stroke-na', text: 'text-ink' };
+  const GAUGE_FILL = 'fill-none stroke-[12] [stroke-linecap:round] [stroke-dasharray:377] [stroke-dashoffset:377] transition-[stroke-dashoffset,stroke] duration-[1100ms] ease-[cubic-bezier(.2,.7,.2,1)] motion-reduce:transition-none';
+  const LEVEL_TEXT = 'mb-3 text-lg font-bold';
   const LOADING_STEPS = [
     'Abriendo la página…',
     'Buscando la política de privacidad…',
@@ -111,10 +123,10 @@
   }
 
   function barClass(score) {
-    if (score === null) return '';
-    if (score >= 80) return 'c-good';
-    if (score >= 60) return 'c-mid';
-    return 'c-bad';
+    if (score === null) return 'bg-na';
+    if (score >= 80) return 'bg-ok';
+    if (score >= 60) return 'bg-partial';
+    return 'bg-fail';
   }
 
   function renderCategories(data) {
@@ -123,32 +135,34 @@
     data.categories.forEach((cat) => {
       const head = el(
         'div',
-        { class: 'category-head' },
-        el('h4', {}, cat.name),
-        el('div', { class: 'category-bar', 'aria-hidden': 'true' }, (() => {
-          const bar = el('span', { class: barClass(cat.score) });
+        { class: 'flex items-center gap-3.5 px-[18px] py-3.5 border-b border-line bg-na-bg' },
+        el('h4', { class: 'm-0 flex-1 text-[17px] font-bold text-brand' }, cat.name),
+        el('div', { class: 'hidden sm:block w-[120px] h-2 rounded-full bg-line overflow-hidden', 'aria-hidden': 'true' }, (() => {
+          const bar = el('span', { class: `block h-full ${barClass(cat.score)}` });
           bar.style.width = `${cat.score === null ? 0 : cat.score}%`;
           return bar;
         })()),
-        el('span', { class: 'category-score' }, cat.score === null ? '—' : `${cat.score}%`),
+        el('span', { class: 'min-w-[54px] text-right font-extrabold tabular-nums' }, cat.score === null ? '—' : `${cat.score}%`),
       );
       const items = cat.items.map((item) => {
         const st = STATUS[item.status];
         return el(
           'div',
-          { class: `item ${item.status}` },
-          el('div', { class: 'icon', 'aria-hidden': 'true' }, st.icon),
-          el('div', {}, el('h5', {}, item.title, el('span', { class: 'tag' }, st.tag)), el('p', {}, item.detail)),
+          { class: 'grid grid-cols-[34px_1fr] gap-3.5 px-[18px] py-4 border-b border-line last:border-b-0', 'data-status': item.status },
+          el('div', { class: `w-[30px] h-[30px] rounded-full grid place-items-center font-extrabold text-base leading-none ${st.chip}`, 'aria-hidden': 'true' }, st.icon),
+          el('div', {}, el('h5', { class: 'mb-0.5 text-base font-bold' }, item.title, el('span', { class: `inline-block ml-2 px-2 py-px rounded-full text-[11px] tracking-[.04em] align-[2px] ${st.chip}` }, st.tag)), el('p', { class: 'm-0 text-[15px] text-muted' }, item.detail)),
         );
       });
-      const block = el('section', { class: 'category', 'data-issues': String(cat.items.filter((i) => i.status === 'fail' || i.status === 'partial').length) }, head, ...items);
+      const block = el('section', { class: 'category mb-[18px] bg-card border border-line rounded-[14px] overflow-hidden', 'data-issues': String(cat.items.filter((i) => i.status === 'fail' || i.status === 'partial').length) }, head, ...items);
       root.append(block);
     });
   }
 
   function applyFilter() {
     const only = $('only-issues').checked;
-    $('categories').classList.toggle('only-issues', only);
+    document.querySelectorAll('#categories [data-status]').forEach((i) => {
+      i.hidden = only && (i.dataset.status === 'ok' || i.dataset.status === 'na');
+    });
     let visible = 0;
     document.querySelectorAll('#categories .category').forEach((c) => {
       const hide = only && c.dataset.issues === '0';
@@ -179,8 +193,8 @@
     const contact = $('contact');
     contact.replaceChildren();
     if (data.contact && /^https?:\/\//i.test(data.contact.url)) {
-      const actions = el('p', {}, el('a', { class: 'btn-link', href: data.contact.url, target: '_blank', rel: 'noopener noreferrer' }, `Contactar a ${data.contact.name}`));
-      if (data.contact.email) actions.append(el('a', { class: 'mail', href: `mailto:${data.contact.email}` }, data.contact.email));
+      const actions = el('p', {}, el('a', { class: 'inline-block px-[18px] py-2.5 rounded-[10px] font-bold bg-accent text-accent-ink', href: data.contact.url, target: '_blank', rel: 'noopener noreferrer' }, `Contactar a ${data.contact.name}`));
+      if (data.contact.email) actions.append(el('a', { class: 'ml-3 font-semibold text-accent', href: `mailto:${data.contact.email}` }, data.contact.email));
       contact.append(el('h4', {}, '¿Necesitas ayuda para cumplir la ley?'), el('p', {}, data.contact.message), actions);
       contact.hidden = false;
     } else {
@@ -190,9 +204,10 @@
 
   function renderResult(data) {
     lastResult = data;
-    result.className = `lvl-${data.level.key}`;
+    const tone = LEVEL_TONE[data.level.key] || NEUTRAL_TONE;
     $('result-title').textContent = data.host;
     $('level').textContent = data.level.label;
+    $('level').className = `${LEVEL_TEXT} ${tone.text}`;
     $('date').textContent = `Revisado el ${fmt(data.generatedAt)}`;
     $('gauge').setAttribute('aria-label', `Cumplimiento: ${data.score === null ? 'sin datos' : `${data.score} por ciento`}`);
 
@@ -202,7 +217,7 @@
     counts.replaceChildren();
     ['ok', 'partial', 'fail', 'na'].forEach((key) => {
       if (key === 'na' && data.counts.na === 0) return;
-      counts.append(el('li', { class: key }, `${STATUS[key].count}: ${data.counts[key]}`));
+      counts.append(el('li', { class: `px-3 py-1 rounded-full text-sm font-bold ${STATUS[key].chip}` }, `${STATUS[key].count}: ${data.counts[key]}`));
     });
 
     const notes = $('notes');
@@ -217,6 +232,7 @@
     intro.hidden = true;
 
     const fill = $('gauge-fill');
+    fill.setAttribute('class', `${GAUGE_FILL} ${tone.stroke}`);
     fill.style.strokeDashoffset = String(CIRCUMFERENCE);
     animateNumber($('gauge-number'), data.score);
     requestAnimationFrame(() => requestAnimationFrame(() => {

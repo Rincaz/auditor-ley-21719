@@ -1,13 +1,20 @@
 {
   "name": "auditor-ley-21719",
   "version": "1.0.0",
-  "description": "Auditor web de referencia para la Ley 21.719 (protección de datos personales, Chile). Sin dependencias externas.",
+  "description": "Auditor web de referencia para la Ley 21.719 (protección de datos personales, Chile). Sin dependencias en ejecución; Tailwind CSS solo se usa para compilar los estilos.",
   "main": "src/server.js",
   "private": true,
-  "engines": { "node": ">=20" },
+  "engines": {
+    "node": ">=20"
+  },
   "scripts": {
     "start": "node src/server.js",
     "dev": "node --watch src/server.js",
-    "test": "node test/run.js"
+    "test": "node test/run.js",
+    "build:css": "tailwindcss -c tailwind.config.js -i styles/tailwind.css -o public/styles.css --minify",
+    "watch:css": "tailwindcss -c tailwind.config.js -i styles/tailwind.css -o public/styles.css --watch"
+  },
+  "devDependencies": {
+    "tailwindcss": "^3.4.17"
   }
 }

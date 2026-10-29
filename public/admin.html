@@ -7,50 +7,50 @@
   <title>Administración · Auditor Ley 21.719</title>
   <link rel="stylesheet" href="/styles.css">
 </head>
-<body>
-  <header class="hero admin-hero">
-    <div class="wrap">
-      <div class="topbar">
-        <a class="nav-link" href="/">← Volver al auditor</a>
-        <button type="button" id="logout" class="nav-btn" hidden>Cerrar sesión</button>
+<body class="bg-bg text-ink font-sans text-base leading-[1.55]">
+  <header class="bg-gradient-to-br from-hero-from to-hero-to text-white pt-7 pb-10">
+    <div class="w-[calc(100%-32px)] max-w-[920px] mx-auto">
+      <div class="flex justify-between items-center gap-3 mb-5 sm:mb-7">
+        <a class="inline-flex items-center min-h-10 px-[18px] rounded-full border-[1.5px] border-white/60 bg-white/10 text-white text-[15px] font-semibold cursor-pointer hover:bg-white/25 focus-visible:outline focus-visible:outline-[3px] focus-visible:outline-white focus-visible:outline-offset-2" href="/">← Volver al auditor</a>
+        <button type="button" id="logout" class="inline-flex items-center min-h-10 px-[18px] rounded-full border-[1.5px] border-white/60 bg-white/10 text-white text-[15px] font-semibold cursor-pointer hover:bg-white/25 focus-visible:outline focus-visible:outline-[3px] focus-visible:outline-white focus-visible:outline-offset-2" hidden>Cerrar sesión</button>
       </div>
-      <p class="eyebrow">Ley N° 21.719 · Panel del responsable</p>
-      <h1>Administración</h1>
+      <p class="mb-3 text-sm tracking-[.04em] uppercase opacity-85">Ley N° 21.719 · Panel del responsable</p>
+      <h1 class="text-[clamp(26px,4.4vw,40px)] leading-[1.15] font-bold">Administración</h1>
     </div>
   </header>
 
-  <main class="wrap admin">
+  <main class="w-[calc(100%-32px)] max-w-[920px] mx-auto pt-8 pb-12">
     <section id="login-view">
-      <form id="login-form" class="admin-card" autocomplete="on" novalidate>
-        <p class="muted">Acceso solo para el responsable de la herramienta.</p>
-        <label class="field"><span>Usuario</span><input id="user" name="username" autocomplete="username" required></label>
-        <label class="field"><span>Contraseña</span><input id="password" name="password" type="password" autocomplete="current-password" required></label>
-        <p id="login-error" class="form-error" role="alert" hidden></p>
-        <button type="submit" id="login-submit" class="btn-primary">Entrar</button>
+      <form id="login-form" class="grid gap-3.5 max-w-[440px] bg-card text-ink border border-line rounded-[14px] p-6 shadow-[0_8px_24px_rgba(15,42,92,.08)]" autocomplete="on" novalidate>
+        <p class="text-muted">Acceso solo para el responsable de la herramienta.</p>
+        <label><span class="block mb-1.5 text-sm font-semibold text-ink">Usuario</span><input id="user" name="username" autocomplete="username" required class="w-full min-h-[46px] px-3.5 py-2.5 border-[1.5px] border-line rounded-xl text-base text-ink bg-bg outline-none placeholder:text-muted focus:border-accent focus:shadow-[0_0_0_3px_color-mix(in_srgb,var(--accent)_30%,transparent)]"></label>
+        <label><span class="block mb-1.5 text-sm font-semibold text-ink">Contraseña</span><input id="password" name="password" type="password" autocomplete="current-password" required class="w-full min-h-[46px] px-3.5 py-2.5 border-[1.5px] border-line rounded-xl text-base text-ink bg-bg outline-none placeholder:text-muted focus:border-accent focus:shadow-[0_0_0_3px_color-mix(in_srgb,var(--accent)_30%,transparent)]"></label>
+        <p id="login-error" class="px-3.5 py-2.5 rounded-[10px] bg-fail-bg text-fail font-semibold" role="alert" hidden></p>
+        <button type="submit" id="login-submit" class="min-h-[46px] px-[26px] rounded-full border-0 bg-accent text-accent-ink text-base font-bold cursor-pointer hover:brightness-110 disabled:opacity-60 disabled:cursor-progress focus-visible:outline focus-visible:outline-[3px] focus-visible:outline-accent focus-visible:outline-offset-2">Entrar</button>
       </form>
     </section>
 
     <section id="panel-view" hidden>
-      <ul class="admin-totals" id="totals"></ul>
-      <div class="admin-tools">
-        <label class="field grow"><span>Buscar sitio, nombre o correo</span><input id="filter" type="search" placeholder="Escribe para filtrar la lista"></label>
-        <button type="button" id="refresh" class="btn-ghost">Actualizar</button>
+      <ul class="flex flex-wrap gap-3 list-none p-0 mb-5" id="totals"></ul>
+      <div class="flex flex-col sm:flex-row items-stretch sm:items-end gap-3 mb-4">
+        <label class="grow"><span class="block mb-1.5 text-sm font-semibold text-ink">Buscar sitio, nombre o correo</span><input id="filter" type="search" placeholder="Escribe para filtrar la lista" class="w-full min-h-[46px] px-3.5 py-2.5 border-[1.5px] border-line rounded-xl text-base text-ink bg-bg outline-none placeholder:text-muted focus:border-accent focus:shadow-[0_0_0_3px_color-mix(in_srgb,var(--accent)_30%,transparent)]"></label>
+        <button type="button" id="refresh" class="px-4 py-2 rounded-full border-[1.5px] border-line bg-transparent text-accent font-semibold cursor-pointer hover:bg-na-bg focus-visible:outline focus-visible:outline-[3px] focus-visible:outline-accent focus-visible:outline-offset-2">Actualizar</button>
       </div>
-      <p id="panel-error" class="form-error" role="alert" hidden></p>
-      <div class="table-wrap">
-        <table class="admin-table">
+      <p id="panel-error" class="mb-4 px-3.5 py-2.5 rounded-[10px] bg-fail-bg text-fail font-semibold" role="alert" hidden></p>
+      <div class="overflow-x-auto bg-card border border-line rounded-[14px]">
+        <table class="w-full border-collapse text-[15px] text-ink [&_th]:text-left [&_th]:px-4 [&_th]:py-3 [&_th]:border-b [&_th]:border-line [&_th]:text-xs [&_th]:uppercase [&_th]:tracking-[.05em] [&_th]:text-muted [&_th]:bg-bg [&_td]:text-left [&_td]:px-4 [&_td]:py-3 [&_td]:border-b [&_td]:border-line [&_td]:align-top [&_tbody>tr:last-child>td]:border-b-0">
           <thead>
-            <tr><th>Sitio</th><th class="num">Revisiones</th><th class="num">Último %</th><th>Última revisión</th><th class="num">Consultas</th><th></th></tr>
+            <tr><th>Sitio</th><th class="!text-right whitespace-nowrap">Revisiones</th><th class="!text-right whitespace-nowrap">Último %</th><th>Última revisión</th><th class="!text-right whitespace-nowrap">Consultas</th><th></th></tr>
           </thead>
           <tbody id="rows"></tbody>
         </table>
       </div>
-      <p id="empty" class="muted" hidden>Todavía no hay sitios que coincidan.</p>
-      <p class="muted small">«Revisiones» cuenta los análisis reales del sitio. «Consultas» incluye también las veces que alguien pidió ver el último resultado durante la espera mínima, por eso puede ser mayor.</p>
+      <p id="empty" class="text-muted mt-4" hidden>Todavía no hay sitios que coincidan.</p>
+      <p class="text-muted text-sm mt-4">«Revisiones» cuenta los análisis reales del sitio. «Consultas» incluye también las veces que alguien pidió ver el último resultado durante la espera mínima, por eso puede ser mayor.</p>
     </section>
   </main>
 
-  <footer class="foot"><div class="wrap">Auditor Ley 21.719 · <a href="/privacidad">Política de privacidad</a></div></footer>
+  <footer class="pt-7 pb-10 mt-6 text-muted text-sm border-t border-line"><div class="w-[calc(100%-32px)] max-w-[920px] mx-auto">Auditor Ley 21.719 · <a href="/privacidad" class="text-accent underline">Política de privacidad</a></div></footer>
   <script src="/admin.js"></script>
 </body>
 </html>

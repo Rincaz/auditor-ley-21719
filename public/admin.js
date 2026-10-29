@@ -49,12 +49,15 @@
     node.hidden = !message;
   }
 
+  const LI = 'bg-card border border-line rounded-[14px] px-5 py-3 text-muted';
+  const STRONG = 'mr-1.5 text-[28px] leading-[1.1] text-brand';
+
   function renderTotals() {
     const t = data.totals;
     $('totals').replaceChildren(
-      el('li', {}, el('strong', {}, String(t.sites)), t.sites === 1 ? ' sitio' : ' sitios'),
-      el('li', {}, el('strong', {}, String(t.audits)), t.audits === 1 ? ' revisión' : ' revisiones'),
-      el('li', {}, el('strong', {}, String(t.queries)), t.queries === 1 ? ' consulta' : ' consultas'),
+      el('li', { class: LI }, el('strong', { class: STRONG }, String(t.sites)), t.sites === 1 ? ' sitio' : ' sitios'),
+      el('li', { class: LI }, el('strong', { class: STRONG }, String(t.audits)), t.audits === 1 ? ' revisión' : ' revisiones'),
+      el('li', { class: LI }, el('strong', { class: STRONG }, String(t.queries)), t.queries === 1 ? ' consulta' : ' consultas'),
     );
   }
 
@@ -66,8 +69,8 @@
       || s.host.toLowerCase().includes(q)
       || s.requesters.some((r) => r.name.toLowerCase().includes(q) || r.email.toLowerCase().includes(q)));
     sites.forEach((s) => {
-      const detail = el('tr', { class: 'detail', hidden: '' });
-      const btn = el('button', { type: 'button', class: 'btn-ghost small', 'aria-expanded': 'false' }, 'Ver quién');
+      const detail = el('tr', { hidden: '' });
+      const btn = el('button', { type: 'button', class: 'px-3 py-1 rounded-full border-[1.5px] border-line bg-transparent text-accent text-sm font-semibold cursor-pointer hover:bg-na-bg focus-visible:outline focus-visible:outline-[3px] focus-visible:outline-accent focus-visible:outline-offset-2', 'aria-expanded': 'false' }, 'Ver quién');
       btn.addEventListener('click', () => {
         const open = detail.hidden;
         detail.hidden = !open;
@@ -75,17 +78,17 @@
         btn.textContent = open ? 'Ocultar' : 'Ver quién';
       });
       rows.append(el('tr', {},
-        el('td', { class: 'host' }, s.host),
-        el('td', { class: 'num' }, String(s.count)),
-        el('td', { class: 'num' }, s.score === null ? '—' : `${s.score}%`),
+        el('td', { class: 'font-bold text-brand break-all' }, s.host),
+        el('td', { class: 'text-right whitespace-nowrap' }, String(s.count)),
+        el('td', { class: 'text-right whitespace-nowrap' }, s.score === null ? '—' : `${s.score}%`),
         el('td', {}, fmt(s.lastAt)),
-        el('td', { class: 'num' }, String(s.requesters.length)),
+        el('td', { class: 'text-right whitespace-nowrap' }, String(s.requesters.length)),
         el('td', {}, btn),
       ));
       const list = s.requesters.length
-        ? el('ul', { class: 'requesters' }, s.requesters.map((r) => el('li', {}, el('strong', {}, r.name), ' · ', el('a', { href: `mailto:${r.email}` }, r.email), ` · ${fmt(r.at)}`)))
-        : el('p', { class: 'muted' }, 'Sin consultas registradas con nombre y correo.');
-      detail.append(el('td', { colspan: '6' }, list));
+        ? el('ul', { class: 'list-none m-0 p-0 grid gap-1.5' }, s.requesters.map((r) => el('li', {}, el('strong', {}, r.name), ' · ', el('a', { class: 'text-accent underline', href: `mailto:${r.email}` }, r.email), ` · ${fmt(r.at)}`)))
+        : el('p', { class: 'text-muted' }, 'Sin consultas registradas con nombre y correo.');
+      detail.append(el('td', { colspan: '6', class: '!bg-bg' }, list));
       rows.append(detail);
     });
     $('empty').hidden = sites.length > 0;

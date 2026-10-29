@@ -7,103 +7,105 @@
   <meta name="description" content="Revisa qué tan preparada está una página web para la Ley 21.719 de protección de datos personales de Chile.">
   <link rel="stylesheet" href="/styles.css">
 </head>
-<body>
-  <header class="hero">
-    <div class="wrap">
-      <div class="topbar">
-        <span class="brand">Auditor Ley 21.719</span>
-        <a id="admin-link" class="nav-link" href="/admin">Iniciar sesión</a>
+<body class="bg-bg text-ink font-sans text-base leading-[1.55]">
+  <header class="bg-gradient-to-br from-hero-from to-hero-to text-white pt-9 pb-8 sm:pt-14 sm:pb-12 print:hidden">
+    <div class="w-[calc(100%-32px)] max-w-[920px] mx-auto">
+      <div class="flex justify-between items-center gap-3 mb-5 sm:mb-7">
+        <span class="font-bold tracking-[.01em]">Auditor Ley 21.719</span>
+        <a id="admin-link" class="inline-flex items-center min-h-10 px-[18px] rounded-full border-[1.5px] border-white/60 bg-white/10 text-white text-[15px] font-semibold cursor-pointer hover:bg-white/25 focus-visible:outline focus-visible:outline-[3px] focus-visible:outline-white focus-visible:outline-offset-2" href="/admin">Iniciar sesión</a>
       </div>
-      <p class="eyebrow">Ley N° 21.719 · Protección de datos personales</p>
-      <h1>¿Qué tan preparada está una página web para la nueva ley de datos?</h1>
-      <p class="lead">Escribe la dirección de un sitio y obtén en segundos un porcentaje de cumplimiento y un informe fácil de entender.</p>
+      <p class="mb-3 text-sm tracking-[.04em] uppercase opacity-85">Ley N° 21.719 · Protección de datos personales</p>
+      <h1 class="mb-3 text-[clamp(26px,4.4vw,40px)] leading-[1.15] max-w-[22ch] font-bold">¿Qué tan preparada está una página web para la nueva ley de datos?</h1>
+      <p class="mb-7 text-lg max-w-[56ch] opacity-90">Escribe la dirección de un sitio y obtén en segundos un porcentaje de cumplimiento y un informe fácil de entender.</p>
 
-      <form id="audit-form" class="audit-form" novalidate>
-        <div class="search">
+      <form id="audit-form" class="grid gap-4" novalidate>
+        <div class="flex flex-col sm:flex-row gap-2 p-2 bg-white rounded-[22px] sm:rounded-full shadow-[0_10px_30px_rgba(8,20,50,.35)] focus-within:outline focus-within:outline-[3px] focus-within:outline-white/60 focus-within:outline-offset-2">
           <label for="url" class="sr-only">Dirección de la página web a revisar</label>
           <input id="url" name="url" type="text" inputmode="url" autocomplete="off" autocapitalize="off"
-                 spellcheck="false" placeholder="ejemplo.cl  o  https://www.ejemplo.cl" maxlength="2048" required>
-          <button id="submit" type="submit">Auditar</button>
+                 spellcheck="false" placeholder="ejemplo.cl  o  https://www.ejemplo.cl" maxlength="2048" required
+                 class="flex-1 min-w-0 border-0 outline-none bg-transparent px-3.5 sm:px-[18px] py-3 text-[17px] sm:text-lg text-gray-900 placeholder:text-[#8591a5]">
+          <button id="submit" type="submit" class="border-0 rounded-full px-[30px] min-h-[50px] sm:min-h-12 bg-[#173478] text-white font-bold text-[17px] cursor-pointer hover:bg-[#102a63] disabled:opacity-60 disabled:cursor-progress">Auditar</button>
         </div>
 
-        <div class="fields">
-          <div class="field">
-            <label for="name">Tu nombre</label>
-            <input id="name" name="name" type="text" autocomplete="name" maxlength="100" placeholder="Nombre y apellido" required>
+        <div class="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
+          <div>
+            <label for="name" class="block mb-1.5 ml-1 text-sm font-semibold opacity-95">Tu nombre</label>
+            <input id="name" name="name" type="text" autocomplete="name" maxlength="100" placeholder="Nombre y apellido" required class="w-full min-h-12 px-4 py-2.5 border-2 border-transparent rounded-xl text-[17px] text-gray-900 bg-white outline-none placeholder:text-[#8591a5] focus:border-white focus:shadow-[0_0_0_3px_rgba(255,255,255,.45)] aria-[invalid=true]:border-red-300">
           </div>
-          <div class="field">
-            <label for="email">Tu correo electrónico</label>
-            <input id="email" name="email" type="email" autocomplete="email" maxlength="254" placeholder="nombre@correo.cl" required>
+          <div>
+            <label for="email" class="block mb-1.5 ml-1 text-sm font-semibold opacity-95">Tu correo electrónico</label>
+            <input id="email" name="email" type="email" autocomplete="email" maxlength="254" placeholder="nombre@correo.cl" required class="w-full min-h-12 px-4 py-2.5 border-2 border-transparent rounded-xl text-[17px] text-gray-900 bg-white outline-none placeholder:text-[#8591a5] focus:border-white focus:shadow-[0_0_0_3px_rgba(255,255,255,.45)] aria-[invalid=true]:border-red-300">
           </div>
         </div>
 
-        <label class="consent" for="consent">
-          <input id="consent" name="consent" type="checkbox" required>
+        <label class="flex items-start gap-3 text-[15px] leading-[1.45] cursor-pointer" for="consent">
+          <input id="consent" name="consent" type="checkbox" required
+                 class="shrink-0 w-[22px] h-[22px] mt-px accent-[#173478] focus-visible:outline focus-visible:outline-[3px] focus-visible:outline-white focus-visible:outline-offset-2">
           <span>Acepto que usen mi nombre y correo para registrar esta consulta y responderme, según la
-            <a href="/privacidad">política de privacidad</a>. No se solicita RUT ni dirección.</span>
+            <a href="/privacidad" class="text-white underline">política de privacidad</a>. No se solicita RUT ni dirección.</span>
         </label>
       </form>
-      <p id="form-error" class="form-error" role="alert" hidden></p>
-      <p class="form-note">Al auditar una página también registramos su dirección y el resultado.</p>
+      <p id="form-error" class="mt-3.5 mx-1 px-3.5 py-2.5 rounded-[10px] bg-white/95 text-[#9b1c1c] font-semibold" role="alert" hidden></p>
+      <p class="mt-3.5 mx-1 text-sm opacity-90">Al auditar una página también registramos su dirección y el resultado.</p>
     </div>
   </header>
 
-  <main class="wrap">
-    <section id="loading" class="loading" aria-live="polite" hidden>
-      <div class="spinner" aria-hidden="true"></div>
+  <main class="w-[calc(100%-32px)] max-w-[920px] mx-auto">
+    <section id="loading" class="grid justify-items-center gap-4 py-16 text-muted" aria-live="polite" hidden>
+      <div class="w-[46px] h-[46px] rounded-full border-4 border-line border-t-accent animate-[spin_.9s_linear_infinite] motion-reduce:animate-[spin_2.4s_linear_infinite]" aria-hidden="true"></div>
       <p id="loading-text">Abriendo la página…</p>
     </section>
 
-    <section id="result" hidden aria-labelledby="result-title">
-      <div class="score-card">
-        <div class="gauge" id="gauge" role="img" aria-label="Porcentaje de cumplimiento">
-          <svg viewBox="0 0 140 140" aria-hidden="true">
-            <circle class="gauge-track" cx="70" cy="70" r="60"></circle>
-            <circle class="gauge-fill" id="gauge-fill" cx="70" cy="70" r="60"></circle>
+    <section id="result" class="pt-8" hidden aria-labelledby="result-title">
+      <div class="grid grid-cols-1 sm:grid-cols-[200px_1fr] justify-items-center sm:justify-items-stretch gap-5 sm:gap-8 items-center text-center sm:text-left bg-card border border-line rounded-[14px] px-4 py-[22px] sm:p-7 shadow-[0_4px_18px_rgba(15,30,60,.06)]">
+        <div class="relative w-[200px] h-[200px]" id="gauge" role="img" aria-label="Porcentaje de cumplimiento">
+          <svg viewBox="0 0 140 140" class="w-full h-full -rotate-90" aria-hidden="true">
+            <circle class="fill-none stroke-line stroke-[12]" cx="70" cy="70" r="60"></circle>
+            <circle class="fill-none stroke-[12] stroke-na [stroke-linecap:round] [stroke-dasharray:377] [stroke-dashoffset:377] transition-[stroke-dashoffset,stroke] duration-[1100ms] ease-[cubic-bezier(.2,.7,.2,1)] motion-reduce:transition-none" id="gauge-fill" cx="70" cy="70" r="60"></circle>
           </svg>
-          <div class="gauge-label"><span id="gauge-number">0</span><small>%</small></div>
+          <div class="absolute inset-0 flex items-baseline justify-center pt-[68px] font-extrabold"><span id="gauge-number" class="text-[54px] leading-none tabular-nums">0</span><small class="text-xl ml-0.5 text-muted">%</small></div>
         </div>
-        <div class="score-meta">
-          <p class="kicker">Resultado para</p>
-          <h2 id="result-title" class="site"></h2>
-          <p id="level" class="level"></p>
-          <ul id="counts" class="counts"></ul>
-          <p id="date" class="date"></p>
-          <p id="history" class="history"></p>
-          <div class="actions">
-            <button id="download" type="button" class="btn-primary">Descargar informe (PDF)</button>
-            <button id="again" type="button" class="btn-ghost">Auditar otra página</button>
+        <div>
+          <p class="m-0 text-[13px] uppercase tracking-[.05em] text-muted">Resultado para</p>
+          <h2 id="result-title" class="mt-0.5 mb-1.5 text-2xl font-bold [overflow-wrap:anywhere]"></h2>
+          <p id="level" class="mb-3 text-lg font-bold"></p>
+          <ul id="counts" class="flex flex-wrap justify-center sm:justify-start gap-2 list-none mb-3 p-0"></ul>
+          <p id="date" class="mb-4 text-sm text-muted"></p>
+          <p id="history" class="-mt-2 mb-4 text-sm text-muted"></p>
+          <div class="flex flex-wrap justify-center sm:justify-start gap-2.5 print:hidden">
+            <button id="download" type="button" class="min-h-[46px] px-[22px] rounded-[10px] border-0 bg-accent text-accent-ink font-bold cursor-pointer hover:brightness-110">Descargar informe (PDF)</button>
+            <button id="again" type="button" class="min-h-[46px] px-[22px] rounded-[10px] border border-line bg-transparent text-ink font-bold cursor-pointer hover:bg-na-bg">Auditar otra página</button>
           </div>
         </div>
       </div>
 
-      <div id="cooldown" class="callout info" role="status" hidden></div>
-      <div id="contact" class="callout contact" hidden></div>
-      <div id="notes" class="notes" hidden></div>
+      <div id="cooldown" class="mt-4 px-5 py-4 rounded-xl border [&>p:not(:last-child)]:mb-2.5 [&_h4]:mb-1 [&_h4]:text-[17px] [&_h4]:font-bold border-line bg-na-bg" role="status" hidden></div>
+      <div id="contact" class="mt-4 px-5 py-4 rounded-xl border [&>p:not(:last-child)]:mb-2.5 [&_h4]:mb-1 [&_h4]:text-[17px] [&_h4]:font-bold border-accent bg-card" hidden></div>
+      <div id="notes" class="mt-4 px-[18px] py-3.5 rounded-xl border border-line bg-partial-bg text-ink text-[15px] [&>p:not(:last-child)]:mb-1.5" hidden></div>
 
-      <div class="toolbar">
-        <h3>Detalle de la revisión</h3>
-        <label class="switch"><input type="checkbox" id="only-issues"> <span>Mostrar solo lo que no se cumple</span></label>
+      <div class="flex flex-wrap items-center justify-between gap-3 mt-9 mb-3 print:hidden">
+        <h3 class="text-[22px] font-bold">Detalle de la revisión</h3>
+        <label class="inline-flex items-center gap-2 cursor-pointer font-semibold"><input type="checkbox" id="only-issues" class="w-5 h-5 accent-accent"> <span>Mostrar solo lo que no se cumple</span></label>
       </div>
       <div id="categories"></div>
-      <p id="empty-issues" class="empty" hidden>No encontramos puntos pendientes en lo que se pudo revisar.</p>
+      <p id="empty-issues" class="p-6 text-center text-muted" hidden>No encontramos puntos pendientes en lo que se pudo revisar.</p>
     </section>
 
-    <section id="intro" class="intro">
-      <h2>¿Qué revisamos?</h2>
-      <div class="cards">
-        <article><h3>Información clara</h3><p>Que se explique quién usa los datos, para qué, por cuánto tiempo y con quién se comparten.</p></article>
-        <article><h3>Derechos de las personas</h3><p>Que existan formas concretas de pedir acceso, corrección o borrado de los datos.</p></article>
-        <article><h3>Permiso</h3><p>Que los formularios y las cookies pidan el consentimiento de manera expresa.</p></article>
-        <article><h3>Seguridad</h3><p>Que el sitio proteja la conexión y los datos que las personas escriben.</p></article>
+    <section id="intro" class="pt-11 pb-7 print:hidden">
+      <h2 class="mb-4 text-2xl font-bold">¿Qué revisamos?</h2>
+      <div class="grid grid-cols-[repeat(auto-fit,minmax(190px,1fr))] gap-3.5">
+        <article class="bg-card border border-line rounded-[14px] p-[18px]"><h3 class="mb-1.5 text-[17px] font-bold text-brand">Información clara</h3><p class="text-[15px] text-muted">Que se explique quién usa los datos, para qué, por cuánto tiempo y con quién se comparten.</p></article>
+        <article class="bg-card border border-line rounded-[14px] p-[18px]"><h3 class="mb-1.5 text-[17px] font-bold text-brand">Derechos de las personas</h3><p class="text-[15px] text-muted">Que existan formas concretas de pedir acceso, corrección o borrado de los datos.</p></article>
+        <article class="bg-card border border-line rounded-[14px] p-[18px]"><h3 class="mb-1.5 text-[17px] font-bold text-brand">Permiso</h3><p class="text-[15px] text-muted">Que los formularios y las cookies pidan el consentimiento de manera expresa.</p></article>
+        <article class="bg-card border border-line rounded-[14px] p-[18px]"><h3 class="mb-1.5 text-[17px] font-bold text-brand">Seguridad</h3><p class="text-[15px] text-muted">Que el sitio proteja la conexión y los datos que las personas escriben.</p></article>
       </div>
-      <p class="fine">100% significa que el sitio cumple todo lo que esta revisión puede comprobar; 0%, que no cumple ninguno de esos puntos.
+      <p class="mt-[22px] text-sm text-muted">100% significa que el sitio cumple todo lo que esta revisión puede comprobar; 0%, que no cumple ninguno de esos puntos.
         La revisión es automática y referencial: solo mira lo que un visitante puede ver públicamente y no reemplaza la asesoría legal.
         La Ley N° 21.719 entra en vigencia el 1 de diciembre de 2026.</p>
     </section>
   </main>
 
-  <footer class="foot"><div class="wrap">Auditor Ley 21.719 · Herramienta de apoyo, no constituye asesoría legal. · <a href="/privacidad">Política de privacidad</a></div></footer>
+  <footer class="pt-7 pb-10 mt-6 text-muted text-sm border-t border-line print:hidden"><div class="w-[calc(100%-32px)] max-w-[920px] mx-auto">Auditor Ley 21.719 · Herramienta de apoyo, no constituye asesoría legal. · <a href="/privacidad" class="text-accent underline">Política de privacidad</a></div></footer>
 
   <script src="/report.js"></script>
   <script src="/app.js"></script>

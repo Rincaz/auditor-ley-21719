@@ -686,7 +686,7 @@ test('E2E (Playwright): formulario con nombre y correo, validaciones, consentimi
     assert.deepEqual(posts[0], { url: bad.url, name: 'Ana Pérez', email: 'ana.e2e@correo.cl', consent: true });
     assert.match(await page.textContent('#history'), /analizada 1 vez/);
     assert.equal(await page.isVisible('#contact'), true, 'con hallazgos debe mostrar el contacto de admi.cl');
-    assert.equal(await page.getAttribute('#contact a.btn-link', 'href'), 'https://admi.cl');
+    assert.equal(await page.getAttribute('#contact a[target="_blank"]', 'href'), 'https://admi.cl');
 
     // Segunda consulta del mismo sitio: aviso de espera de 5 horas
     await page.click('#again');

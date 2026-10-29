@@ -1,0 +1,55 @@
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+/* Paleta del sitio: Tailwind la consume desde tailwind.config.js (theme.extend.colors). */
+@layer base {
+  :root {
+    --bg: #f6f8fb;
+    --card: #ffffff;
+    --ink: #1f2937;
+    --muted: #5b6678;
+    --line: #e2e8f0;
+    --brand: #173478;
+    --accent: #2455d6;
+    --accent-ink: #ffffff;
+    --ok: #15803d;
+    --ok-bg: #e8f6ee;
+    --partial: #b45309;
+    --partial-bg: #fdf3e3;
+    --fail: #b91c1c;
+    --fail-bg: #fdecec;
+    --na: #64748b;
+    --na-bg: #eef2f6;
+    --hero-from: #0f2a5c;
+    --hero-to: #2455d6;
+    color-scheme: light dark;
+  }
+
+  @media (prefers-color-scheme: dark) {
+    :root {
+      --bg: #0c111b;
+      --card: #141b29;
+      --ink: #e5e9f0;
+      --muted: #9aa6b8;
+      --line: #243044;
+      --brand: #9db8ff;
+      --accent: #5b8cff;
+      --accent-ink: #08101f;
+      --ok: #4ade80;
+      --ok-bg: #12301f;
+      --partial: #fbbf24;
+      --partial-bg: #33260c;
+      --fail: #f87171;
+      --fail-bg: #3a1616;
+      --na: #94a3b8;
+      --na-bg: #1b2433;
+      --hero-from: #0a1530;
+      --hero-to: #173478;
+    }
+  }
+
+  /* El atributo hidden debe ganar siempre, aunque una utilidad (flex, grid…) defina display. */
+  [hidden] { display: none !important; }
+  html { -webkit-text-size-adjust: 100%; }
+}

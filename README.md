@@ -143,3 +143,19 @@ test/run.js       34 pruebas: puntajes, registro, espera, contacto, TLS, navegad
 - La detección de cookies/seguimiento analiza el código visible; no puede confirmar con certeza qué se activa antes de aceptar.
 - El navegador real valida cada petición contra la lista de bloqueo, pero conviene ejecutar el servicio en un contenedor sin acceso a redes internas como defensa adicional (el DNS del propio Chromium no puede ser fijado desde aquí).
 - Los criterios son una interpretación técnica de la ley; valídalos con un especialista. La ley entra en vigencia el **1 de diciembre de 2026**.
+
+## Estilos con Tailwind CSS
+
+Esta rama usa Tailwind CSS v3 en lugar de `styles.css` escrito a mano. Tailwind solo se necesita para **compilar** el CSS; el servidor sigue sin dependencias y la CSP (`style-src 'self'`) no cambia, porque el CSS compilado se sirve desde el mismo origen.
+
+```bash
+npm install            # instala tailwindcss (devDependency)
+npm run build:css      # genera public/styles.css (minificado)
+npm run watch:css      # recompila mientras editas HTML o JS
+npm test               # las pruebas E2E necesitan el CSS ya compilado
+```
+
+- `tailwind.config.js` define la paleta con variables CSS (modo oscuro automático según el sistema).
+- `styles/tailwind.css` es la entrada: directivas de Tailwind, variables de color y la regla `[hidden]`.
+- Las clases están en el HTML y en los JS que crean elementos (`app.js`, `admin.js`). Escríbelas completas, sin armarlas por partes, para que Tailwind las detecte.
+- `public/styles.css` es **salida generada**: vuelve a compilarlo antes de publicar.
