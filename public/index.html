@@ -1,0 +1,111 @@
+<!doctype html>
+<html lang="es">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Auditor Ley 21.719 · ¿Tu sitio cumple?</title>
+  <meta name="description" content="Revisa qué tan preparada está una página web para la Ley 21.719 de protección de datos personales de Chile.">
+  <link rel="stylesheet" href="/styles.css">
+</head>
+<body>
+  <header class="hero">
+    <div class="wrap">
+      <div class="topbar">
+        <span class="brand">Auditor Ley 21.719</span>
+        <a id="admin-link" class="nav-link" href="/admin">Iniciar sesión</a>
+      </div>
+      <p class="eyebrow">Ley N° 21.719 · Protección de datos personales</p>
+      <h1>¿Qué tan preparada está una página web para la nueva ley de datos?</h1>
+      <p class="lead">Escribe la dirección de un sitio y obtén en segundos un porcentaje de cumplimiento y un informe fácil de entender.</p>
+
+      <form id="audit-form" class="audit-form" novalidate>
+        <div class="search">
+          <label for="url" class="sr-only">Dirección de la página web a revisar</label>
+          <input id="url" name="url" type="text" inputmode="url" autocomplete="off" autocapitalize="off"
+                 spellcheck="false" placeholder="ejemplo.cl  o  https://www.ejemplo.cl" maxlength="2048" required>
+          <button id="submit" type="submit">Auditar</button>
+        </div>
+
+        <div class="fields">
+          <div class="field">
+            <label for="name">Tu nombre</label>
+            <input id="name" name="name" type="text" autocomplete="name" maxlength="100" placeholder="Nombre y apellido" required>
+          </div>
+          <div class="field">
+            <label for="email">Tu correo electrónico</label>
+            <input id="email" name="email" type="email" autocomplete="email" maxlength="254" placeholder="nombre@correo.cl" required>
+          </div>
+        </div>
+
+        <label class="consent" for="consent">
+          <input id="consent" name="consent" type="checkbox" required>
+          <span>Acepto que usen mi nombre y correo para registrar esta consulta y responderme, según la
+            <a href="/privacidad">política de privacidad</a>. No se solicita RUT ni dirección.</span>
+        </label>
+      </form>
+      <p id="form-error" class="form-error" role="alert" hidden></p>
+      <p class="form-note">Al auditar una página también registramos su dirección y el resultado.</p>
+    </div>
+  </header>
+
+  <main class="wrap">
+    <section id="loading" class="loading" aria-live="polite" hidden>
+      <div class="spinner" aria-hidden="true"></div>
+      <p id="loading-text">Abriendo la página…</p>
+    </section>
+
+    <section id="result" hidden aria-labelledby="result-title">
+      <div class="score-card">
+        <div class="gauge" id="gauge" role="img" aria-label="Porcentaje de cumplimiento">
+          <svg viewBox="0 0 140 140" aria-hidden="true">
+            <circle class="gauge-track" cx="70" cy="70" r="60"></circle>
+            <circle class="gauge-fill" id="gauge-fill" cx="70" cy="70" r="60"></circle>
+          </svg>
+          <div class="gauge-label"><span id="gauge-number">0</span><small>%</small></div>
+        </div>
+        <div class="score-meta">
+          <p class="kicker">Resultado para</p>
+          <h2 id="result-title" class="site"></h2>
+          <p id="level" class="level"></p>
+          <ul id="counts" class="counts"></ul>
+          <p id="date" class="date"></p>
+          <p id="history" class="history"></p>
+          <div class="actions">
+            <button id="download" type="button" class="btn-primary">Descargar informe (PDF)</button>
+            <button id="again" type="button" class="btn-ghost">Auditar otra página</button>
+          </div>
+        </div>
+      </div>
+
+      <div id="cooldown" class="callout info" role="status" hidden></div>
+      <div id="contact" class="callout contact" hidden></div>
+      <div id="notes" class="notes" hidden></div>
+
+      <div class="toolbar">
+        <h3>Detalle de la revisión</h3>
+        <label class="switch"><input type="checkbox" id="only-issues"> <span>Mostrar solo lo que no se cumple</span></label>
+      </div>
+      <div id="categories"></div>
+      <p id="empty-issues" class="empty" hidden>No encontramos puntos pendientes en lo que se pudo revisar.</p>
+    </section>
+
+    <section id="intro" class="intro">
+      <h2>¿Qué revisamos?</h2>
+      <div class="cards">
+        <article><h3>Información clara</h3><p>Que se explique quién usa los datos, para qué, por cuánto tiempo y con quién se comparten.</p></article>
+        <article><h3>Derechos de las personas</h3><p>Que existan formas concretas de pedir acceso, corrección o borrado de los datos.</p></article>
+        <article><h3>Permiso</h3><p>Que los formularios y las cookies pidan el consentimiento de manera expresa.</p></article>
+        <article><h3>Seguridad</h3><p>Que el sitio proteja la conexión y los datos que las personas escriben.</p></article>
+      </div>
+      <p class="fine">100% significa que el sitio cumple todo lo que esta revisión puede comprobar; 0%, que no cumple ninguno de esos puntos.
+        La revisión es automática y referencial: solo mira lo que un visitante puede ver públicamente y no reemplaza la asesoría legal.
+        La Ley N° 21.719 entra en vigencia el 1 de diciembre de 2026.</p>
+    </section>
+  </main>
+
+  <footer class="foot"><div class="wrap">Auditor Ley 21.719 · Herramienta de apoyo, no constituye asesoría legal. · <a href="/privacidad">Política de privacidad</a></div></footer>
+
+  <script src="/report.js"></script>
+  <script src="/app.js"></script>
+</body>
+</html>

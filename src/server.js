@@ -1,0 +1,347 @@
+'use strict';
+
+require('./env').loadEnv();
+
+const http = require('node:http');
+const fs = require('node:fs');
+const path = require('node:path');
+
+const config = require('./config');
+const log = require('./logger');
+const { AuditError } = require('./errors');
+const crypto = require('node:crypto');
+const { runAudit, getRegistry } = require('./audit');
+const { validateRequester } = require('./requester');
+const { Consultations } = require('./consultas');
+const render = require('./render');
+const admin = require('./admin');
+const { normalizeInput } = require('./net');
+const { Registry } = require('./registry');
+
+const sessions = new admin.Sessions();
+const loginThrottle = new admin.LoginThrottle();
+
+let consultations = null;
+function getConsultations() {
+  if (!consultations) {
+    consultations = new Consultations(path.join(config.dataDir, 'consultas.json'), {
+      retentionMs: config.retentionDays * 24 * 3600 * 1000,
+    });
+  }
+  return consultations;
+}
+
+const PUBLIC_DIR = path.resolve(__dirname, '..', 'public');
+const MIME = {
+  '.html': 'text/html; charset=utf-8',
+  '.css': 'text/css; charset=utf-8',
+  '.js': 'text/javascript; charset=utf-8',
+  '.svg': 'image/svg+xml',
+  '.ico': 'image/x-icon',
+  '.png': 'image/png',
+};
+
+const escapeHtml = (s) => String(s).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+
+/** Valores que se insertan en la política de privacidad (todo se escapa antes de insertarlo). */
+function policyVars() {
+  const { operator, contact } = config;
+  const identity = [
+    operator.name && `Razón social: ${operator.name}`,
+    operator.rut && `RUT: ${operator.rut}`,
+    operator.address && `Domicilio: ${operator.address}`,
+  ].filter(Boolean);
+  const channels = [
+    operator.email && `por correo a ${operator.email}`,
+    `mediante el formulario de contacto de ${contact.name} (${contact.url})`,
+  ].filter(Boolean);
+  return {
+    OPERATOR_IDENTITY: identity.length ? identity.join(' · ') : `Responsable: ${contact.name}`,
+    RIGHTS_CHANNEL: channels.join(' o '),
+    CONTACT_NAME: contact.name,
+    CONTACT_URL: contact.url,
+    COOLDOWN_HOURS: String(config.cooldownHours),
+    RETENTION_MONTHS: String(Math.round(config.retentionDays / 30)),
+    POLICY_DATE: config.policyDate,
+  };
+}
+
+function fillTemplate(source) {
+  const vars = policyVars();
+  return source.replace(/\{\{([A-Z_]+)\}\}/g, (m, key) => (key in vars ? escapeHtml(vars[key]) : m));
+}
+
+const SECURITY_HEADERS = {
+  'Strict-Transport-Security': 'max-age=31536000; includeSubDomains',
+  'Content-Security-Policy':
+    "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; connect-src 'self'; " +
+    "object-src 'none'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'",
+  'X-Content-Type-Options': 'nosniff',
+  'X-Frame-Options': 'DENY',
+  'Referrer-Policy': 'no-referrer',
+  'Permissions-Policy': 'camera=(), microphone=(), geolocation=()',
+  'Cross-Origin-Opener-Policy': 'same-origin',
+};
+
+/* ---------------- límites de uso (en memoria) ---------------- */
+
+const hits = new Map(); // ip -> timestamps
+let running = 0;
+
+function clientIp(req) {
+  if (config.trustProxy) {
+    const forwarded = String(req.headers['x-forwarded-for'] || '').split(',')[0].trim();
+    if (forwarded) return forwarded;
+  }
+  return req.socket.remoteAddress || 'unknown';
+}
+
+function rateLimited(ip) {
+  const now = Date.now();
+  const recent = (hits.get(ip) || []).filter((t) => now - t < 60000);
+  recent.push(now);
+  hits.set(ip, recent);
+  return recent.length > config.ratePerMinute;
+}
+
+setInterval(() => {
+  const now = Date.now();
+  for (const [ip, list] of hits) {
+    if (!list.some((t) => now - t < 60000)) hits.delete(ip);
+  }
+}, 60000).unref();
+
+/* ---------------- utilidades HTTP ---------------- */
+
+function sendJson(res, status, body) {
+  const payload = JSON.stringify(body);
+  res.writeHead(status, {
+    ...SECURITY_HEADERS,
+    'Content-Type': 'application/json; charset=utf-8',
+    'Content-Length': Buffer.byteLength(payload),
+    'Cache-Control': 'no-store',
+  });
+  res.end(payload);
+}
+
+function readJsonBody(req, limit = 2048) {
+  return new Promise((resolve, reject) => {
+    let size = 0;
+    const chunks = [];
+    req.on('data', (chunk) => {
+      size += chunk.length;
+      if (size > limit) {
+        reject(new AuditError('BODY_TOO_LARGE', 'La solicitud es demasiado grande.', 413));
+        req.destroy();
+        return;
+      }
+      chunks.push(chunk);
+    });
+    req.on('end', () => {
+      try {
+        resolve(JSON.parse(Buffer.concat(chunks).toString('utf8') || '{}'));
+      } catch {
+        reject(new AuditError('BAD_JSON', 'La solicitud no es válida.', 400));
+      }
+    });
+    req.on('error', reject);
+  });
+}
+
+function serveStatic(req, res) {
+  let pathname;
+  try {
+    pathname = decodeURIComponent(new URL(req.url, 'http://localhost').pathname);
+  } catch {
+    res.writeHead(400, SECURITY_HEADERS);
+    return res.end();
+  }
+  if (pathname === '/') pathname = '/index.html';
+  if (pathname === '/privacidad') pathname = '/privacidad.html';
+  if (pathname === '/admin') pathname = '/admin.html';
+  const file = path.join(PUBLIC_DIR, path.normalize(pathname));
+  if (!file.startsWith(PUBLIC_DIR + path.sep)) {
+    res.writeHead(403, SECURITY_HEADERS);
+    return res.end();
+  }
+  return fs.readFile(file, (err, data) => {
+    if (err) {
+      res.writeHead(404, { ...SECURITY_HEADERS, 'Content-Type': 'text/plain; charset=utf-8' });
+      return res.end('No encontrado');
+    }
+    const body = path.basename(file) === 'privacidad.html' ? fillTemplate(data.toString('utf8')) : data;
+    res.writeHead(200, {
+      ...SECURITY_HEADERS,
+      'Content-Type': MIME[path.extname(file)] || 'application/octet-stream',
+      'Cache-Control': 'no-cache',
+      ...(path.basename(file) === 'admin.html' ? { 'X-Robots-Tag': 'noindex, nofollow' } : {}),
+    });
+    return res.end(req.method === 'HEAD' ? undefined : body);
+  });
+}
+
+async function handleAudit(req, res) {
+  const ip = clientIp(req);
+  if (rateLimited(ip)) {
+    return sendJson(res, 429, { error: 'Hiciste muchas revisiones seguidas. Espera un minuto e inténtalo de nuevo.' });
+  }
+  if (running >= config.maxConcurrent) {
+    return sendJson(res, 503, { error: 'Hay muchas revisiones en curso. Inténtalo de nuevo en unos segundos.' });
+  }
+
+  running += 1;
+  try {
+    const body = await readJsonBody(req);
+    const requester = validateRequester(body); // antes de cualquier trabajo pesado
+    const result = await runAudit(body.url);
+    // 'site' es la clave del registro: permite al administrador unir sitios y consultas aunque haya redirecciones.
+    const site = Registry.keyFor(normalizeInput(body.url).url);
+    getConsultations().add({ ...requester, host: result.host, site });
+    return sendJson(res, 200, result);
+  } catch (err) {
+    if (err instanceof AuditError) {
+      // Por privacidad no se registra la IP de quien consulta.
+      log.warn('audit_rejected', { code: err.code });
+      return sendJson(res, err.status, { error: err.message, code: err.code });
+    }
+    log.error('audit_crashed', { message: err.message, stack: err.stack });
+    return sendJson(res, 500, { error: 'Ocurrió un problema inesperado al hacer la revisión. Inténtalo nuevamente.' });
+  } finally {
+    running -= 1;
+  }
+}
+
+/* -------- administración: inicio de sesión, panel de sitios y derechos de acceso/supresión -------- */
+
+const bearer = (req) => String(req.headers.authorization || '').replace(/^Bearer /, '');
+
+/** Autorizado con una sesión iniciada en /admin o con el ADMIN_TOKEN de automatización. */
+function adminAuthorized(req) {
+  const given = bearer(req);
+  if (sessions.valid(given)) return true;
+  const token = process.env.ADMIN_TOKEN;
+  if (!token) return false;
+  const a = Buffer.from(given);
+  const b = Buffer.from(token);
+  return a.length === b.length && crypto.timingSafeEqual(a, b);
+}
+
+/** Sitios auditados con su contador y quién los consultó. */
+function siteReport() {
+  const records = getConsultations().all();
+  const bySite = new Map();
+  for (const r of records) {
+    // Registros antiguos no tienen 'site': se deduce del dominio final sin "www.".
+    const key = r.site || String(r.host || '').replace(/^www\./, '');
+    if (!bySite.has(key)) bySite.set(key, []);
+    bySite.get(key).push({ name: r.name, email: r.email, at: r.at });
+  }
+  const sites = getRegistry().list().map((rec) => ({
+    host: rec.host,
+    count: rec.count,
+    firstAt: rec.firstAt,
+    lastAt: rec.lastAt,
+    score: rec.lastResult ? rec.lastResult.score : null,
+    level: rec.lastResult && rec.lastResult.level ? rec.lastResult.level.label : null,
+    requesters: (bySite.get(rec.host) || []).sort((a, b) => b.at.localeCompare(a.at)),
+  }));
+  sites.sort((a, b) => b.lastAt.localeCompare(a.lastAt));
+  return { generatedAt: new Date().toISOString(), totals: { sites: sites.length, audits: sites.reduce((n, x) => n + x.count, 0), queries: records.length }, sites };
+}
+
+async function handleLogin(req, res) {
+  const ip = clientIp(req);
+  const wait = loginThrottle.blockedFor(ip);
+  if (wait) return sendJson(res, 429, { error: `Demasiados intentos fallidos. Inténtalo de nuevo en ${Math.ceil(wait / 60)} minuto(s).` });
+  const body = await readJsonBody(req);
+  const ok = admin.checkCredentials(String(body.user || ''), String(body.password || ''));
+  if (!ok) {
+    loginThrottle.fail(ip);
+    log.warn('admin_login_failed'); // sin IP ni usuario, por privacidad
+    return sendJson(res, 401, { error: 'Usuario o contraseña incorrectos.' });
+  }
+  loginThrottle.success(ip);
+  log.info('admin_login_ok');
+  return sendJson(res, 200, sessions.create());
+}
+
+async function handleAdmin(req, res, pathname) {
+  const hasLogin = admin.configured();
+  if (!hasLogin && !process.env.ADMIN_TOKEN) return sendJson(res, 404, { error: 'No encontrado.' });
+  if (rateLimited(`admin:${clientIp(req)}`)) return sendJson(res, 429, { error: 'Demasiadas solicitudes.' });
+  try {
+    if (pathname === '/api/admin/login') {
+      if (req.method !== 'POST') return sendJson(res, 405, { error: 'Método no permitido.' });
+      if (!hasLogin) return sendJson(res, 404, { error: 'No encontrado.' });
+      return await handleLogin(req, res);
+    }
+    if (!adminAuthorized(req)) return sendJson(res, 401, { error: 'No autorizado.' });
+    if (pathname === '/api/admin/logout' && req.method === 'POST') {
+      sessions.destroy(bearer(req));
+      return sendJson(res, 200, { ok: true });
+    }
+    if (pathname === '/api/admin/sites' && req.method === 'GET') return sendJson(res, 200, siteReport());
+    if (req.method !== 'POST') return sendJson(res, 405, { error: 'Método no permitido.' });
+    const { email } = await readJsonBody(req);
+    if (typeof email !== 'string' || !email.includes('@')) return sendJson(res, 400, { error: 'Indica un correo válido.' });
+    if (pathname === '/api/admin/consultas/export') return sendJson(res, 200, { email, records: getConsultations().find(email) });
+    if (pathname === '/api/admin/consultas/delete') return sendJson(res, 200, { email, removed: getConsultations().deleteByEmail(email) });
+    return sendJson(res, 404, { error: 'No encontrado.' });
+  } catch (err) {
+    return sendJson(res, err.status || 400, { error: err.message });
+  }
+}
+
+const server = http.createServer((req, res) => {
+  const { pathname } = new URL(req.url, 'http://localhost');
+
+  if (pathname.startsWith('/api/admin/')) return handleAdmin(req, res, pathname);
+  if (pathname === '/api/audit') {
+    if (req.method !== 'POST') {
+      res.setHeader('Allow', 'POST');
+      return sendJson(res, 405, { error: 'Método no permitido.' });
+    }
+    return handleAudit(req, res);
+  }
+  if (pathname === '/api/health') return sendJson(res, 200, { ok: true });
+  if (req.method === 'GET' || req.method === 'HEAD') return serveStatic(req, res);
+
+  res.setHeader('Allow', 'GET, HEAD, POST');
+  return sendJson(res, 405, { error: 'Método no permitido.' });
+});
+
+server.requestTimeout = 30000;
+server.headersTimeout = 10000;
+
+if (require.main === module) {
+  // Sin clave los datos personales quedarían en texto plano: se exige DATA_KEY salvo opt-out explícito.
+  if (!process.env.DATA_KEY && process.env.ALLOW_PLAINTEXT_DATA !== '1') {
+    log.error('data_key_missing', { hint: 'Define DATA_KEY (genera una con: node scripts/genkey.js) o ALLOW_PLAINTEXT_DATA=1 solo para desarrollo.' });
+    process.exit(1);
+  }
+  server.listen(config.port, config.host, () => log.info('server_started', { port: config.port, host: config.host }));
+  if (!config.operator.name || !config.operator.rut) {
+    log.warn('operator_identity_missing', { hint: 'Define OPERATOR_NAME y OPERATOR_RUT: la política de privacidad debe identificar al responsable.' });
+  }
+  log.info('render_mode', { available: render.available() });
+
+  // Retención: elimina del registro los sitios sin actividad dentro del plazo definido.
+  const registry = getRegistry();
+  const consultas = getConsultations();
+  setInterval(() => {
+    const removed = registry.purge();
+    const removedConsultas = consultas.purge();
+    if (removed || removedConsultas) log.info('retention_purge', { sites: removed, consultas: removedConsultas });
+  }, 6 * 3600 * 1000).unref();
+
+  const shutdown = (signal) => {
+    log.info('server_stopping', { signal });
+    render.closeBrowser().finally(() => Promise.all([registry.queue, consultas.queue]).finally(() => server.close(() => process.exit(0))));
+    setTimeout(() => process.exit(1), 10000).unref();
+  };
+  process.on('SIGTERM', () => shutdown('SIGTERM'));
+  process.on('SIGINT', () => shutdown('SIGINT'));
+  process.on('unhandledRejection', (reason) => log.error('unhandled_rejection', { reason: String(reason) }));
+}
+
+module.exports = { server };

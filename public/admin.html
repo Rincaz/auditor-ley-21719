@@ -1,0 +1,56 @@
+<!doctype html>
+<html lang="es">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="robots" content="noindex, nofollow">
+  <title>Administración · Auditor Ley 21.719</title>
+  <link rel="stylesheet" href="/styles.css">
+</head>
+<body>
+  <header class="hero admin-hero">
+    <div class="wrap">
+      <div class="topbar">
+        <a class="nav-link" href="/">← Volver al auditor</a>
+        <button type="button" id="logout" class="nav-btn" hidden>Cerrar sesión</button>
+      </div>
+      <p class="eyebrow">Ley N° 21.719 · Panel del responsable</p>
+      <h1>Administración</h1>
+    </div>
+  </header>
+
+  <main class="wrap admin">
+    <section id="login-view">
+      <form id="login-form" class="admin-card" autocomplete="on" novalidate>
+        <p class="muted">Acceso solo para el responsable de la herramienta.</p>
+        <label class="field"><span>Usuario</span><input id="user" name="username" autocomplete="username" required></label>
+        <label class="field"><span>Contraseña</span><input id="password" name="password" type="password" autocomplete="current-password" required></label>
+        <p id="login-error" class="form-error" role="alert" hidden></p>
+        <button type="submit" id="login-submit" class="btn-primary">Entrar</button>
+      </form>
+    </section>
+
+    <section id="panel-view" hidden>
+      <ul class="admin-totals" id="totals"></ul>
+      <div class="admin-tools">
+        <label class="field grow"><span>Buscar sitio, nombre o correo</span><input id="filter" type="search" placeholder="Escribe para filtrar la lista"></label>
+        <button type="button" id="refresh" class="btn-ghost">Actualizar</button>
+      </div>
+      <p id="panel-error" class="form-error" role="alert" hidden></p>
+      <div class="table-wrap">
+        <table class="admin-table">
+          <thead>
+            <tr><th>Sitio</th><th class="num">Revisiones</th><th class="num">Último %</th><th>Última revisión</th><th class="num">Consultas</th><th></th></tr>
+          </thead>
+          <tbody id="rows"></tbody>
+        </table>
+      </div>
+      <p id="empty" class="muted" hidden>Todavía no hay sitios que coincidan.</p>
+      <p class="muted small">«Revisiones» cuenta los análisis reales del sitio. «Consultas» incluye también las veces que alguien pidió ver el último resultado durante la espera mínima, por eso puede ser mayor.</p>
+    </section>
+  </main>
+
+  <footer class="foot"><div class="wrap">Auditor Ley 21.719 · <a href="/privacidad">Política de privacidad</a></div></footer>
+  <script src="/admin.js"></script>
+</body>
+</html>

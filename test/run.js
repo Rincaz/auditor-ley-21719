@@ -1,0 +1,941 @@
+'use strict';
+
+// Pruebas sin dependencias externas: `node test/run.js`
+process.env.AUDIT_ALLOW_PRIVATE = '1'; // solo para los sitios de prueba locales
+process.env.AUDIT_COOLDOWN_HOURS = '0'; // la espera se prueba con instancias propias del registro
+process.env.DATA_DIR = require('node:fs').mkdtempSync(require('node:path').join(require('node:os').tmpdir(), 'auditor-data-'));
+process.env.DATA_KEY = require('node:crypto').randomBytes(32).toString('hex'); // los datos se cifran también en las pruebas
+process.env.OPERATOR_NAME = 'Admi Demo SpA';
+process.env.OPERATOR_RUT = '76.123.456-7';
+process.env.OPERATOR_EMAIL = 'privacidad@admi.cl';
+
+const test = require('node:test');
+const assert = require('node:assert/strict');
+const http = require('node:http');
+const fs = require('node:fs');
+const os = require('node:os');
+const path = require('node:path');
+const { spawn, spawnSync } = require('node:child_process');
+
+const { parse, byTag, text } = require('../src/html');
+const { runAudit, present, contactFor } = require('../src/audit');
+const { Registry } = require('../src/registry');
+const render = require('../src/render');
+const { runChecks, summarize, extractSignals, detectTrackers, detectConsentManager, norm } = require('../src/analyzer');
+const { isBlockedIp } = require('../src/net');
+const Report = require('../public/report');
+
+/* ------------------------- sitios de prueba ------------------------- */
+
+const PRIVACY_FULL = `
+<html><body><h1>Política de Privacidad</h1>
+<p>El responsable del tratamiento de los datos es Tienda Ejemplo SpA, RUT 76.123.456-7, domicilio en Santiago.
+Puede escribirnos a privacidad@ejemplo.cl o usar nuestro formulario de contacto.</p>
+<p>Finalidad: utilizamos sus datos para gestionar pedidos y responder consultas. Base legal: su consentimiento y la ejecución de un contrato.</p>
+<p>Plazo de conservación: conservaremos sus datos mientras sea necesario y los eliminaremos al terminar la relación.</p>
+<p>Compartimos datos con terceros proveedores de pago y de envío, algunos fuera de Chile (transferencia internacional).</p>
+<p>Usted tiene derecho de acceso, rectificación, supresión, oposición, portabilidad y bloqueo del tratamiento de sus datos.
+También puede presentar un reclamo ante la Agencia de Protección de Datos Personales.</p>
+<p>Aplicamos medidas de seguridad técnicas y organizativas, cifrado y confidencialidad. Usamos cookies analíticas.</p>
+<p>${'Texto adicional de la política. '.repeat(20)}</p></body></html>`;
+
+const GOOD_HOME = `<!doctype html><html lang="es"><head><title>Tienda Ejemplo</title>
+<script type="text/plain" data-cookieconsent="statistics" src="https://www.googletagmanager.com/gtag/js?id=G-XXXX"></script>
+</head><body>
+<div id="cookie-banner"><p>Usamos cookies para mejorar tu experiencia.</p><button>Aceptar todas las cookies</button><button>Rechazar</button></div>
+<h1>Bienvenido a Tienda Ejemplo</h1><p>${'Vendemos productos de calidad. '.repeat(15)}</p>
+<form action="/contacto" method="post"><input type="text" name="nombre"><input type="email" name="email">
+<label><input type="checkbox" name="acepto"> Acepto la <a href="/privacidad">política de privacidad</a></label><button>Enviar</button></form>
+<footer>Tienda Ejemplo SpA · RUT 76.123.456-7 · <a href="/privacidad">Política de privacidad</a> · <a href="/cookies">Política de cookies</a></footer>
+</body></html>`;
+
+const BAD_HOME = `<!doctype html><html><head><title>Sitio</title>
+<script async src="https://www.googletagmanager.com/gtag/js?id=G-1234"></script>
+<script>window.fbq && fbq('init','123'); !function(){var s='connect.facebook.net'}();</script></head>
+<body><h1>Hola</h1><p>${'Contenido sin información legal. '.repeat(15)}</p>
+<form action="/suscribir"><input type="email" name="correo" placeholder="Tu correo">
+<label><input type="checkbox" name="newsletter" checked> Quiero recibir ofertas</label><button>Suscribirme</button></form>
+</body></html>`;
+
+function startSite(handler) {
+  return new Promise((resolve) => {
+    const server = http.createServer(handler);
+    server.listen(0, '127.0.0.1', () => resolve({ server, url: `http://127.0.0.1:${server.address().port}` }));
+  });
+}
+
+const html = (res, body, headers = {}) => {
+  res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8', ...headers });
+  res.end(body);
+};
+
+let good;
+let bad;
+let spa;
+let badHits = 0;
+const HOUR = 3600 * 1000;
+const tmpRegistry = (cooldownMs = 5 * HOUR) =>
+  new Registry(path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'reg-')), 'registry.json'), { cooldownMs, retentionMs: 1e12 });
+const outDir = process.env.REPORT_OUT_DIR || fs.mkdtempSync(path.join(os.tmpdir(), 'auditor-'));
+
+test.before(async () => {
+  good = await startSite((req, res) => {
+    if (req.url === '/privacidad') return html(res, PRIVACY_FULL);
+    if (req.url === '/redirect') { res.writeHead(302, { Location: '/' }); return res.end(); }
+    return html(res, GOOD_HOME);
+  });
+  bad = await startSite((req, res) => { badHits += 1; html(res, BAD_HOME, { 'Set-Cookie': 'sid=abc; Path=/' }); });
+  spa = await startSite((req, res) => html(res, '<html><body><div id="root"></div><script src="/app.js"></script></body></html>'));
+});
+test.after(() => { good.server.close(); bad.server.close(); spa.server.close(); });
+
+/* ------------------------- lector HTML ------------------------- */
+
+test('lector HTML: atributos, entidades, scripts y HTML mal cerrado', () => {
+  const root = parse('<p>Uno<p>Dos &amp; &aacute;<a href=/x title="a>b">Enlace</a><script>if(a<b){}</script><input checked name=n>');
+  assert.equal(byTag(root, 'p').length, 2);
+  assert.equal(byTag(root, 'a')[0].attrs.href, '/x');
+  assert.equal(byTag(root, 'a')[0].attrs.title, 'a>b');
+  assert.match(text(root), /Dos & á Enlace/);
+  assert.ok(!text(root).includes('if(a<b)'), 'el script no debe contar como texto visible');
+  assert.ok('checked' in byTag(root, 'input')[0].attrs);
+});
+
+/* ------------------------- auditoría ------------------------- */
+
+test('sitio con buenas prácticas obtiene un puntaje alto y se lee la política', async () => {
+  const r = await runAudit(good.url);
+  const byId = Object.fromEntries(r.categories.flatMap((c) => c.items).map((i) => [i.id, i]));
+  assert.equal(byId.policy_link.status, 'ok');
+  assert.equal(byId.rights_listed.status, 'ok');
+  assert.equal(byId.responsible.status, 'ok');
+  assert.equal(byId.identity_visible.status, 'ok');
+  assert.equal(byId.forms_checkbox.status, 'ok');
+  assert.equal(byId.forms_prechecked.status, 'ok');
+  assert.equal(byId.cmp_present.status, 'ok');
+  assert.equal(byId.trackers_before.status, 'ok', 'tracker bloqueado con data-cookieconsent');
+  assert.equal(byId.reject_easy.status, 'ok');
+  assert.equal(byId.https.status, 'fail', 'el sitio local usa http');
+  assert.ok(r.score >= 70 && r.score <= 100, `puntaje bueno esperado, fue ${r.score}`);
+});
+
+test('sitio sin información legal obtiene un puntaje bajo y se detectan sus fallas', async () => {
+  const r = await runAudit(bad.url);
+  const byId = Object.fromEntries(r.categories.flatMap((c) => c.items).map((i) => [i.id, i]));
+  assert.equal(byId.policy_link.status, 'fail');
+  assert.equal(byId.rights_listed.status, 'fail');
+  assert.equal(byId.forms_prechecked.status, 'fail');
+  assert.equal(byId.forms_checkbox.status, 'fail');
+  assert.equal(byId.cmp_present.status, 'fail');
+  assert.equal(byId.trackers_before.status, 'fail');
+  assert.equal(byId.cookie_flags.status, 'fail');
+  assert.ok(r.score < 25, `puntaje bajo esperado, fue ${r.score}`);
+  assert.ok(r.score >= 0 && r.score <= 100);
+});
+
+test('el puntaje del sitio bueno supera claramente al del sitio malo', async () => {
+  const [g, b] = await Promise.all([runAudit(good.url), runAudit(bad.url)]);
+  assert.ok(g.score - b.score >= 40, `${g.score} vs ${b.score}`);
+});
+
+test('sitio que carga con JavaScript genera una advertencia', async () => {
+  const r = await runAudit(spa.url);
+  assert.ok(r.notes.some((n) => /JavaScript/.test(n)));
+});
+
+test('sigue redirecciones y entrega la URL final', async () => {
+  const r = await runAudit(`${good.url}/redirect`);
+  assert.equal(new URL(r.url).pathname, '/');
+});
+
+test('los textos no contienen instrucciones de cómo solucionar', async () => {
+  const r = await runAudit(bad.url);
+  const forbidden = /\b(debe|debería|deberías|deberá|agregue|agrega|añade|añada|recomend|solucion|implemente|implementa|configure|configura|corrija)/i;
+  r.categories.flatMap((c) => c.items).forEach((i) => {
+    assert.ok(!forbidden.test(i.title), `título con instrucción: ${i.title}`);
+    assert.ok(!forbidden.test(i.detail), `detalle con instrucción: ${i.detail}`);
+  });
+});
+
+/* ------------------------- reglas puras ------------------------- */
+
+function ctxFor(html, overrides = {}) {
+  const signals = extractSignals(html, 'https://sitio.cl/');
+  return {
+    isHttps: true, headers: {}, setCookies: [], signals,
+    trackers: detectTrackers(signals), cmp: detectConsentManager(signals),
+    policy: { links: [], fetched: [] }, httpRedirect: 'unknown', ...overrides,
+  };
+}
+
+test('seguridad: HTTPS, HSTS y cabeceras suman puntos; cookies sin marcas fallan', () => {
+  const headers = {
+    'strict-transport-security': 'max-age=31536000',
+    'content-security-policy': "default-src 'self'; frame-ancestors 'none'",
+    'x-content-type-options': 'nosniff',
+    'referrer-policy': 'no-referrer',
+  };
+  const checks = runChecks(ctxFor('<html><body>hola</body></html>', {
+    headers, httpRedirect: 'ok', setCookies: ['a=1; Secure; HttpOnly', 'b=2'],
+  }));
+  const by = Object.fromEntries(checks.map((c) => [c.id, c]));
+  assert.equal(by.https.status, 'ok');
+  assert.equal(by.hsts.status, 'ok');
+  assert.equal(by.browser_headers.status, 'ok');
+  assert.equal(by.http_redirect.status, 'ok');
+  assert.equal(by.cookie_flags.credit, 0.5);
+  assert.equal(by.mixed_content.status, 'ok');
+});
+
+test('contenido mixto y política ilegible se tratan correctamente', () => {
+  const checks = runChecks(ctxFor('<html><body><img src="http://x.cl/a.png"></body></html>', {
+    policy: { links: [{ text: 'Privacidad', href: 'https://sitio.cl/p' }], fetched: [{ href: 'https://sitio.cl/p', ok: true, text: 'corto' }] },
+  }));
+  const by = Object.fromEntries(checks.map((c) => [c.id, c]));
+  assert.equal(by.mixed_content.status, 'fail');
+  assert.equal(by.purposes.status, 'na', 'política ilegible no debe penalizar');
+});
+
+test('derechos parciales y puntaje sin puntos aplicables excluidos', () => {
+  const policy = 'Política. Puede ejercer su derecho de acceso y de rectificación escribiendo a datos@sitio.cl. ' + 'x '.repeat(300);
+  const checks = runChecks(ctxFor('<html><body>hola</body></html>', {
+    policy: { links: [{ text: 'Privacidad', href: 'https://sitio.cl/p' }], fetched: [{ href: 'https://sitio.cl/p', ok: true, text: policy }] },
+  }));
+  const rights = checks.find((c) => c.id === 'rights_listed');
+  assert.equal(rights.status, 'partial');
+  assert.match(rights.detail, /2 de 6/);
+  const s = summarize(checks);
+  assert.ok(s.score > 0 && s.score < 100);
+  assert.ok(s.coverage <= 100);
+});
+
+test('normalización de texto y bloqueo de IPs privadas', () => {
+  assert.equal(norm('Política DE Privacidad'), 'politica de privacidad');
+  ['127.0.0.1', '10.1.2.3', '192.168.0.5', '172.20.0.1', '169.254.169.254', '::1', 'fd00::1', '::ffff:127.0.0.1', '100.64.0.1'].forEach((ip) =>
+    assert.ok(isBlockedIp(ip), `${ip} debe estar bloqueada`));
+  ['8.8.8.8', '1.1.1.1', '2606:4700:4700::1111'].forEach((ip) => assert.ok(!isBlockedIp(ip), `${ip} debe estar permitida`));
+});
+
+/* ------------------------- API HTTP ------------------------- */
+
+function startServer(env) {
+  return new Promise((resolve, reject) => {
+    const port = 20000 + Math.floor(Math.random() * 20000);
+    const child = spawn(process.execPath, [path.join(__dirname, '..', 'src', 'server.js')], {
+      env: { ...process.env, AUDIT_ALLOW_PRIVATE: '0', ...env, PORT: String(port), HOST: '127.0.0.1' },
+      stdio: ['ignore', 'pipe', 'pipe'],
+    });
+    const timer = setTimeout(() => { child.kill(); reject(new Error('el servidor no inició')); }, 8000);
+    let logs = '';
+    child.stderr.on('data', (d) => { logs += d; });
+    child.stdout.on('data', (d) => {
+      logs += d;
+      if (String(d).includes('server_started')) { clearTimeout(timer); resolve({ child, base: `http://127.0.0.1:${port}`, logs: () => logs }); }
+    });
+    child.on('error', reject);
+  });
+}
+
+const REQUESTER = { name: 'Test Persona', email: 'test@example.com', consent: true };
+const rawPost = (base, body, headers = {}) => fetch(`${base}/api/audit`, { method: 'POST', headers: { 'Content-Type': 'application/json', ...headers }, body: JSON.stringify(body) });
+const post = (base, body) => rawPost(base, { ...REQUESTER, ...body });
+
+test('API en modo seguro: bloquea redes internas y valida entradas', async () => {
+  const { child, base } = await startServer({ AUDIT_RATE_PER_MIN: '1000' });
+  try {
+    assert.equal((await fetch(`${base}/api/health`)).status, 200);
+
+    for (const url of [good.url, 'http://localhost', 'http://169.254.169.254/latest/meta-data', 'http://[::1]/', 'http://10.0.0.1']) {
+      const res = await post(base, { url });
+      assert.equal(res.status, 400, `debe bloquear ${url}`);
+    }
+    for (const url of ['', '   ', 'javascript:alert(1)', 'ftp://ejemplo.cl', 'https://usuario:clave@ejemplo.cl', 'ejemplo.cl:8080', 'sinpunto', 12345, null]) {
+      const res = await post(base, { url });
+      assert.equal(res.status, 400, `debe rechazar ${JSON.stringify(url)}`);
+      assert.ok((await res.json()).error, 'debe incluir mensaje en español');
+    }
+    assert.equal((await fetch(`${base}/api/audit`)).status, 405);
+    assert.equal((await fetch(`${base}/..%2f..%2fpackage.json`)).status, 404);
+    assert.equal((await fetch(`${base}/%2e%2e/package.json`)).status, 404);
+
+    const index = await fetch(base);
+    assert.equal(index.status, 200);
+    assert.match(index.headers.get('content-security-policy'), /script-src 'self'/);
+    assert.match(await index.text(), /Auditar/);
+  } finally { child.kill(); }
+});
+
+test('API completa: audita un sitio y limita las solicitudes repetidas', async () => {
+  const { child, base } = await startServer({ AUDIT_ALLOW_PRIVATE: '1', AUDIT_RATE_PER_MIN: '3' });
+  try {
+    const ok = await post(base, { url: good.url });
+    assert.equal(ok.status, 200);
+    const data = await ok.json();
+    assert.equal(typeof data.score, 'number');
+    assert.equal(data.categories.length, 5);
+    assert.ok(data.law.effectiveDate.includes('2026'));
+
+    assert.equal((await post(base, { url: bad.url })).status, 200);
+    assert.equal((await post(base, { url: bad.url })).status, 200);
+    assert.equal((await post(base, { url: bad.url })).status, 429);
+
+    const closed = await startSite((req, res) => res.end());
+    const port = closed.server.address().port;
+    closed.server.close();
+    await new Promise((r) => setTimeout(r, 50));
+    // otra instancia para no chocar con el límite de uso
+    const second = await startServer({ AUDIT_ALLOW_PRIVATE: '1' });
+    try {
+      const res = await post(second.base, { url: `http://127.0.0.1:${port}` });
+      assert.equal(res.status, 422);
+      assert.match((await res.json()).error, /rechaz/i);
+    } finally { second.child.kill(); }
+  } finally { child.kill(); }
+});
+
+/* ------------------------- informe PDF ------------------------- */
+
+test('el informe PDF es válido, conserva tildes y pagina correctamente', async () => {
+  const data = await runAudit(bad.url);
+  data.url = 'https://www.ejemplo-de-un-dominio-muy-largo.cl/ruta/con/muchos/segmentos/para-probar-el-corte-de-lineas-en-el-informe';
+  const bytes = Report.buildPdf(data);
+  const file = path.join(outDir, Report.fileName(data));
+  fs.writeFileSync(file, bytes);
+
+  assert.equal(Buffer.from(bytes.slice(0, 5)).toString(), '%PDF-');
+  const check = spawnSync('qpdf', ['--check', file], { encoding: 'utf8' });
+  if (check.error) console.log('qpdf no disponible, se omite la validación estructural');
+  else assert.equal(check.status, 0, check.stdout + check.stderr);
+
+  const txt = spawnSync('pdftotext', ['-layout', file, '-'], { encoding: 'utf8' });
+  if (!txt.error) {
+    const out = txt.stdout;
+    assert.match(out, /Informe de revisión/);
+    assert.match(out, /Ley N° 21\.719/);
+    assert.match(out, /Información clara para las personas/);
+    assert.match(out, /Seguridad de los datos/);
+    assert.match(out, /NO CUMPLE/);
+    assert.match(out, new RegExp(`${data.score}%`));
+    assert.match(out, /Página 1 de \d+/);
+    assert.match(out, /Alcance de esta revisión/);
+  }
+  console.log(`# PDF de prueba: ${file}`);
+});
+
+test('wrap del PDF no desborda y respeta palabras largas', () => {
+  const lines = Report.wrap('palabra '.repeat(40) + 'x'.repeat(200), 200, 10, false);
+  lines.forEach((l) => assert.ok(Report.measure(l, 10, false) <= 200 + 1, `línea demasiado ancha: ${l.length}`));
+});
+
+/* ------------------------- registro y espera mínima ------------------------- */
+
+test('registro: cuenta revisiones, impone espera de 5 horas, persiste y purga', async () => {
+  const file = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'reg-')), 'registry.json');
+  const opts = { cooldownMs: 5 * HOUR, retentionMs: 30 * 24 * HOUR };
+  const reg = new Registry(file, opts);
+
+  assert.equal(Registry.keyFor(new URL('https://www.Ejemplo.cl/ruta?x=1')), 'ejemplo.cl');
+  assert.equal(Registry.keyFor(new URL('http://127.0.0.1:8080/')), '127.0.0.1:8080');
+  assert.equal(reg.cooldown('ejemplo.cl'), null);
+
+  const t0 = new Date('2026-10-24T10:00:00Z');
+  reg.record('ejemplo.cl', { score: 40 }, t0);
+  assert.ok(reg.cooldown('ejemplo.cl', t0.getTime() + 4.9 * HOUR), 'a las 4,9 h aún debe estar en espera');
+  assert.equal(reg.cooldown('ejemplo.cl', t0.getTime() + 5 * HOUR + 1), null, 'pasadas 5 h ya se puede repetir');
+
+  reg.record('ejemplo.cl', { score: 60 }, new Date(t0.getTime() + 6 * HOUR));
+  assert.equal(reg.get('ejemplo.cl').count, 2);
+  assert.deepEqual(reg.get('ejemplo.cl').history.map((h) => h.score), [40, 60]);
+
+  await reg.persist();
+  assert.equal(fs.statSync(file).mode & 0o077, 0, 'el archivo no debe ser legible por otros usuarios');
+  assert.equal(new Registry(file, opts).get('ejemplo.cl').count, 2, 'debe cargar el historial al reiniciar');
+
+  assert.ok(reg.begin('x'));
+  assert.ok(!reg.begin('x'), 'no debe permitir dos análisis simultáneos del mismo sitio');
+  reg.end('x');
+
+  assert.equal(reg.purge(t0.getTime() + 40 * 24 * HOUR), 1, 'debe eliminar sitios fuera del plazo de conservación');
+  assert.equal(reg.get('ejemplo.cl'), null);
+});
+
+test('auditoría: repetir antes de 5 horas devuelve el último resultado sin visitar el sitio ni sumar', async () => {
+  const reg = tmpRegistry();
+  const before = badHits;
+  const first = await runAudit(bad.url, { registry: reg });
+  assert.equal(first.registry.count, 1);
+  assert.equal(first.cooldown.cached, false);
+  assert.equal(badHits > before, true);
+
+  const hitsAfterFirst = badHits;
+  const second = await runAudit(`${bad.url.toUpperCase().replace('HTTP', 'http')}/otra-ruta`, { registry: reg });
+  assert.equal(badHits, hitsAfterFirst, 'no debe volver a visitar el sitio');
+  assert.equal(second.cooldown.cached, true);
+  assert.equal(second.registry.count, 1, 'una consulta repetida no suma una revisión');
+  assert.equal(second.score, first.score);
+  const wait = Date.parse(second.cooldown.nextAllowedAt) - Date.parse(first.registry.lastAt);
+  assert.equal(wait, 5 * HOUR);
+  assert.equal(second.cooldown.hours, 5);
+});
+
+test('auditoría: pasada la espera se vuelve a revisar y el contador sube', async () => {
+  const reg = tmpRegistry(40);
+  await runAudit(bad.url, { registry: reg });
+  await new Promise((r) => setTimeout(r, 80));
+  const again = await runAudit(bad.url, { registry: reg });
+  assert.equal(again.cooldown.cached, false);
+  assert.equal(again.registry.count, 2);
+});
+
+test('auditoría: dos solicitudes simultáneas del mismo sitio no se duplican', async () => {
+  const slow = await startSite((req, res) => setTimeout(() => html(res, BAD_HOME), 200));
+  try {
+    const reg = tmpRegistry();
+    const results = await Promise.allSettled([runAudit(slow.url, { registry: reg }), runAudit(slow.url, { registry: reg })]);
+    assert.equal(results.filter((r) => r.status === 'fulfilled').length, 1);
+    const rejected = results.find((r) => r.status === 'rejected');
+    assert.equal(rejected.reason.code, 'IN_PROGRESS');
+    assert.equal(reg.get(`127.0.0.1:${slow.server.address().port}`).count, 1);
+  } finally { slow.server.close(); }
+});
+
+/* ------------------------- contacto de asesoría ------------------------- */
+
+test('contacto admi.cl: aparece cuando hay hallazgos y no cuando todo cumple', async () => {
+  const r = await runAudit(bad.url, { registry: tmpRegistry() });
+  assert.equal(r.contact.name, 'admi.cl');
+  assert.equal(r.contact.url, 'https://admi.cl');
+  assert.match(r.contact.message, /admi\.cl/);
+
+  const reg = tmpRegistry();
+  const clean = present({ counts: { ok: 5, partial: 0, fail: 0, na: 1 } }, { count: 1, firstAt: 'a', lastAt: new Date().toISOString() }, false, reg);
+  assert.equal(clean.contact, null);
+  const partialOnly = present({ counts: { ok: 5, partial: 1, fail: 0, na: 0 } }, { count: 1, firstAt: 'a', lastAt: new Date().toISOString() }, false, reg);
+  assert.equal(partialOnly.contact.name, contactFor().name, 'un cumplimiento parcial también debe mostrar contacto');
+});
+
+test('el PDF incluye el contacto, el historial y el aviso de revisión anterior', async () => {
+  const reg = tmpRegistry();
+  await runAudit(bad.url, { registry: reg });
+  const cached = await runAudit(bad.url, { registry: reg });
+  const file = path.join(outDir, 'informe-contacto.pdf');
+  fs.writeFileSync(file, Report.buildPdf(cached));
+  const txt = spawnSync('pdftotext', ['-layout', file, '-'], { encoding: 'utf8' });
+  if (!txt.error) {
+    assert.match(txt.stdout, /¿Necesitas ayuda para cumplir la ley\?/);
+    assert.match(txt.stdout, /admi\.cl/);
+    assert.match(txt.stdout, /analizada 1 vez/);
+    assert.match(txt.stdout, /revisión anterior/);
+  }
+});
+
+/* ------------------------- más sitios analizables ------------------------- */
+
+const opensslOk = spawnSync('openssl', ['version']).status === 0;
+test('sitio con certificado inválido se audita y se reporta como hallazgo', { skip: !opensslOk && 'openssl no disponible' }, async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'tls-'));
+  const gen = spawnSync('openssl', ['req', '-x509', '-newkey', 'rsa:2048', '-nodes', '-keyout', `${dir}/k.pem`, '-out', `${dir}/c.pem`, '-days', '1', '-subj', '/CN=autofirmado.test'], { encoding: 'utf8' });
+  assert.equal(gen.status, 0, gen.stderr);
+  const server = require('node:https').createServer({ key: fs.readFileSync(`${dir}/k.pem`), cert: fs.readFileSync(`${dir}/c.pem`) }, (req, res) => html(res, GOOD_HOME));
+  await new Promise((r) => server.listen(0, '127.0.0.1', r));
+  try {
+    const r = await runAudit(`https://127.0.0.1:${server.address().port}`, { registry: tmpRegistry() });
+    const https = r.categories.flatMap((c) => c.items).find((i) => i.id === 'https');
+    assert.equal(https.status, 'fail');
+    assert.match(https.detail, /certificado/);
+    assert.equal(typeof r.score, 'number');
+  } finally { server.close(); }
+});
+
+const renderSkip = !render.available() && 'Playwright no instalado (opcional)';
+
+test('sitio hecho con JavaScript se revisa con un navegador real', { skip: renderSkip }, async () => {
+  const js = await startSite((req, res) => {
+    if (req.url === '/app.js') {
+      res.writeHead(200, { 'Content-Type': 'text/javascript' });
+      return res.end(`document.body.innerHTML = '<h1>App</h1><p>${'Contenido cargado con JS. '.repeat(20)}</p><a href="/privacidad">Política de privacidad</a>';`);
+    }
+    if (req.url === '/privacidad') return html(res, PRIVACY_FULL);
+    return html(res, '<html><body><div id="root"></div><script src="/app.js"></script></body></html>');
+  });
+  try {
+    const r = await runAudit(js.url, { registry: tmpRegistry() });
+    const by = Object.fromEntries(r.categories.flatMap((c) => c.items).map((i) => [i.id, i]));
+    assert.equal(r.rendered, true);
+    assert.equal(by.policy_link.status, 'ok', 'debe encontrar el enlace creado por JavaScript');
+    assert.equal(by.rights_listed.status, 'ok');
+    assert.ok(r.notes.some((n) => /navegador real/.test(n)));
+  } finally { js.server.close(); await render.closeBrowser(); }
+});
+
+test('sitio que bloquea clientes simples se revisa con un navegador real', { skip: renderSkip }, async () => {
+  const guarded = await startSite((req, res) => {
+    if (!req.headers['sec-fetch-mode']) { res.writeHead(403); return res.end('bloqueado'); }
+    return req.url === '/privacidad' ? html(res, PRIVACY_FULL) : html(res, GOOD_HOME);
+  });
+  try {
+    const r = await runAudit(guarded.url, { registry: tmpRegistry() });
+    assert.equal(r.rendered, true);
+    assert.ok(r.notes.some((n) => /bloquea/.test(n)));
+    assert.equal(typeof r.score, 'number');
+  } finally { guarded.server.close(); await render.closeBrowser(); }
+});
+
+test('el navegador no puede llegar a redes internas', async () => {
+  process.env.AUDIT_ALLOW_PRIVATE = '0';
+  try {
+    for (const bad of ['http://127.0.0.1/', 'http://localhost/', 'http://169.254.169.254/latest/', 'http://10.0.0.1:81/', 'http://[::1]/', 'file:///etc/passwd']) {
+      await assert.rejects(() => render.assertRequestAllowed(bad, new Map()), undefined, `debe bloquear ${bad}`);
+    }
+    await render.assertRequestAllowed('data:text/plain,hola', new Map());
+  } finally { process.env.AUDIT_ALLOW_PRIVATE = '1'; }
+});
+
+/* ------------------------- la propia página cumple lo que audita ------------------------- */
+
+test('autoauditoría: el sitio cumple los criterios que revisa y respeta la privacidad', async () => {
+  const { child, base, logs } = await startServer({ AUDIT_ALLOW_PRIVATE: '1', OPERATOR_NAME: '<b>Evil</b> SpA' });
+  try {
+    // La política escapa los valores configurados (sin inyección de HTML)
+    const policy = await (await fetch(`${base}/privacidad`)).text();
+    assert.ok(policy.includes('&lt;b&gt;Evil&lt;/b&gt; SpA'));
+    assert.ok(!policy.includes('<b>Evil'));
+  } finally { child.kill(); }
+
+  const own = await startServer({ AUDIT_ALLOW_PRIVATE: '1' });
+  try {
+    const home = await fetch(own.base);
+    assert.ok(home.headers.get('strict-transport-security'));
+    assert.equal(home.headers.get('set-cookie'), null, 'el sitio no debe usar cookies');
+
+    const r = await runAudit(own.base, { registry: tmpRegistry() });
+    const by = Object.fromEntries(r.categories.flatMap((c) => c.items).map((i) => [i.id, i]));
+    const mustPass = ['policy_link', 'responsible', 'purposes', 'legal_basis', 'retention', 'recipients', 'identity_visible',
+      'rights_listed', 'rights_channel', 'complaint', 'security_text', 'browser_headers',
+      // el formulario ahora pide nombre y correo: debe informar, pedir casilla expresa y no traerla marcada
+      'forms_inform', 'forms_checkbox', 'forms_prechecked'];
+    mustPass.forEach((id) => assert.equal(by[id].status, 'ok', `${id}: ${by[id].detail}`));
+    ['cmp_present', 'trackers_before', 'cookie_flags'].forEach((id) => assert.equal(by[id].status, 'na', id));
+    assert.ok(r.score >= 85, `la propia página debe puntuar alto (sin HTTPS local), fue ${r.score}`);
+    console.log(`# Autoauditoría local: ${r.score}% (el punto de HTTPS solo puede cumplirse al publicarla con certificado)`);
+
+    // No se registra la IP de quien consulta
+    await post(own.base, { url: 'http://localhost' });
+    const lines = own.logs().split('\n').filter((l) => l.includes('audit_rejected'));
+    assert.ok(lines.length > 0);
+    lines.forEach((l) => assert.ok(!/127\.0\.0\.1|::1|::ffff/.test(l), 'el log no debe incluir direcciones IP'));
+  } finally { own.child.kill(); }
+});
+
+/* ------------------------- nombre y correo de quien consulta ------------------------- */
+
+const { validateRequester } = require('../src/requester');
+const { Consultations } = require('../src/consultas');
+
+const waitFor = async (fn, ms = 2000) => {
+  const end = Date.now() + ms;
+  for (;;) {
+    const value = fn();
+    if (value) return value;
+    if (Date.now() > end) return value;
+    await new Promise((r) => setTimeout(r, 25));
+  }
+};
+const readConsultas = (dir = process.env.DATA_DIR) => {
+  try {
+    const file = path.join(dir, 'consultas.json');
+    const { text } = require('../src/secure').open(file, require('../src/secure').loadKey(), 'consultas.json');
+    return JSON.parse(text).records;
+  } catch { return []; }
+};
+
+test('validación de quien consulta: solo nombre y correo, con consentimiento expreso', () => {
+  assert.deepEqual(validateRequester({ name: '  Ana   Pérez ', email: ' ANA@Correo.CL ', consent: true }), { name: 'Ana Pérez', email: 'ana@correo.cl' });
+  const bad = [
+    [{ email: 'a@b.cl', consent: true }, /nombre/],
+    [{ name: 'A', email: 'a@b.cl', consent: true }, /nombre/],
+    [{ name: 'x'.repeat(101), email: 'a@b.cl', consent: true }, /nombre/],
+    [{ name: '<script>', email: 'a@b.cl', consent: true }, /nombre/],
+    [{ name: 'Ana', email: 'sin-arroba', consent: true }, /correo/],
+    [{ name: 'Ana', email: 'a@b', consent: true }, /correo/],
+    [{ name: 'Ana', email: `${'a'.repeat(250)}@b.cl`, consent: true }, /correo/],
+    [{ name: 'Ana', email: 'a@b.cl' }, /aceptar/],
+    [{ name: 'Ana', email: 'a@b.cl', consent: 'true' }, /aceptar/],
+    [{ name: 'Ana', email: 'a@b.cl', consent: 1 }, /aceptar/],
+    [null, /nombre/],
+  ];
+  bad.forEach(([input, re]) => assert.throws(() => validateRequester(input), (e) => e.status === 400 && re.test(e.message), JSON.stringify(input)));
+});
+
+test('consultas: guarda con permisos restringidos, exporta, suprime y purga por plazo', async () => {
+  const file = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'cons-')), 'consultas.json');
+  const c = new Consultations(file, { retentionMs: 30 * 24 * HOUR });
+  const t0 = new Date('2026-10-24T10:00:00Z');
+  c.add({ name: 'Ana', email: 'ana@correo.cl', host: 'a.cl' }, t0);
+  c.add({ name: 'Ana', email: 'ana@correo.cl', host: 'b.cl' }, t0);
+  c.add({ name: 'Luis', email: 'luis@correo.cl', host: 'c.cl' }, new Date(t0.getTime() + 20 * 24 * HOUR));
+  await c.persist();
+  assert.equal(fs.statSync(file).mode & 0o077, 0);
+  assert.equal(new Consultations(file, { retentionMs: 1e12 }).find('ANA@correo.cl').length, 2);
+
+  assert.equal(c.purge(t0.getTime() + 35 * 24 * HOUR), 2, 'las consultas de Ana superan el plazo');
+  assert.equal(c.find('luis@correo.cl').length, 1);
+  assert.equal(c.deleteByEmail('LUIS@correo.cl'), 1);
+  await c.persist();
+  assert.deepEqual(new Consultations(file, { retentionMs: 1e12 }).records, []);
+});
+
+test('API: exige nombre, correo y consentimiento, y los registra sin filtrarlos a los logs', async () => {
+  const srv = await startServer({ AUDIT_ALLOW_PRIVATE: '1', AUDIT_RATE_PER_MIN: '1000', ADMIN_TOKEN: 'token-secreto-de-prueba' });
+  try {
+    const before = readConsultas().length;
+    for (const body of [
+      { url: bad.url },
+      { url: bad.url, name: 'Ana', email: 'ana@correo.cl' },
+      { url: bad.url, name: 'Ana', email: 'ana@correo.cl', consent: false },
+      { url: bad.url, name: 'Ana', email: 'no-es-correo', consent: true },
+      { url: bad.url, name: '', email: 'ana@correo.cl', consent: true },
+    ]) {
+      const res = await rawPost(srv.base, body);
+      assert.equal(res.status, 400, JSON.stringify(body));
+      assert.ok((await res.json()).error);
+    }
+    assert.equal(readConsultas().length, before, 'una solicitud inválida no debe registrar nada');
+
+    const ok = await rawPost(srv.base, { url: bad.url, name: 'Ana Pérez', email: 'Ana.Prueba@Correo.cl', consent: true });
+    assert.equal(ok.status, 200);
+    const stored = await waitFor(() => readConsultas().find((r) => r.email === 'ana.prueba@correo.cl'));
+    assert.ok(stored, 'debe registrar la consulta');
+    assert.equal(stored.name, 'Ana Pérez');
+    assert.deepEqual(Object.keys(stored).sort(), ['at', 'email', 'host', 'name', 'site'], 'solo se guardan esos campos');
+
+    // Derechos de acceso y supresión mediante el endpoint protegido
+    const admin = (route, email, token = 'token-secreto-de-prueba') =>
+      fetch(`${srv.base}/api/admin/consultas/${route}`, { method: 'POST', headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` }, body: JSON.stringify({ email }) });
+    assert.equal((await admin('export', 'ana.prueba@correo.cl', 'otro')).status, 401);
+    const exported = await (await admin('export', 'ANA.prueba@correo.cl')).json();
+    assert.equal(exported.records.length, 1);
+    assert.equal((await (await admin('delete', 'ana.prueba@correo.cl')).json()).removed, 1);
+    assert.equal((await (await admin('export', 'ana.prueba@correo.cl')).json()).records.length, 0);
+    await waitFor(() => !readConsultas().some((r) => r.email === 'ana.prueba@correo.cl'));
+    assert.ok(!readConsultas().some((r) => r.email === 'ana.prueba@correo.cl'), 'debe quedar eliminado también del disco');
+
+    const logs = srv.logs();
+    assert.ok(!/Ana|correo\.cl|token-secreto/.test(logs), 'los logs no deben contener nombre, correo ni token');
+  } finally { srv.child.kill(); }
+
+  // Sin ADMIN_TOKEN el endpoint no existe
+  const open = await startServer({});
+  try {
+    const res = await fetch(`${open.base}/api/admin/consultas/export`, { method: 'POST', body: '{}' });
+    assert.equal(res.status, 404);
+  } finally { open.child.kill(); }
+});
+
+/* ------------------------- prueba de extremo a extremo con Playwright ------------------------- */
+
+let playwright = null;
+try { playwright = require('playwright'); } catch { /* opcional */ }
+
+test('E2E (Playwright): formulario con nombre y correo, validaciones, consentimiento y privacidad', { skip: !playwright && 'Playwright no instalado' }, async () => {
+  const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'e2e-data-')); // carpeta propia: sin historial previo
+  const srv = await startServer({ AUDIT_ALLOW_PRIVATE: '1', AUDIT_COOLDOWN_HOURS: '5', AUDIT_RATE_PER_MIN: '1000', DATA_DIR: dataDir });
+  const browser = await playwright.chromium.launch();
+  try {
+    const context = await browser.newContext({ viewport: { width: 1100, height: 900 } });
+    const page = await context.newPage();
+    const errors = [];
+    page.on('console', (m) => { if (m.type() === 'error') errors.push(m.text()); });
+    page.on('pageerror', (e) => errors.push(String(e)));
+    const posts = [];
+    page.on('request', (r) => { if (r.url().endsWith('/api/audit')) posts.push(JSON.parse(r.postData())); });
+
+    await page.goto(srv.base);
+    assert.equal(await page.isVisible('#loading'), false, 'el indicador de carga no debe verse al abrir la página');
+    assert.equal(await page.isVisible('#result'), false);
+    assert.equal(await page.isVisible('#contact'), false);
+
+    // Solo se piden URL, nombre, correo y consentimiento (nada de RUT ni dirección)
+    const fields = await page.$$eval('#audit-form input', (els) => els.map((e) => `${e.name}:${e.type}`).sort());
+    assert.deepEqual(fields, ['consent:checkbox', 'email:email', 'name:text', 'url:text']);
+    assert.equal(await page.locator('input[name*="rut" i], input[name*="direccion" i], input[name*="address" i]').count(), 0);
+    assert.equal(await page.isChecked('#consent'), false, 'la casilla no debe venir marcada');
+
+    const message = async () => (await page.textContent('#form-error')).trim();
+    await page.click('#submit');
+    assert.match(await message(), /dirección de la página/);
+
+    await page.fill('#url', bad.url);
+    await page.click('#submit');
+    assert.match(await message(), /nombre/);
+    assert.equal(await page.getAttribute('#name', 'aria-invalid'), 'true');
+
+    await page.fill('#name', 'Ana Pérez');
+    await page.fill('#email', 'correo-malo');
+    await page.click('#submit');
+    assert.match(await message(), /correo/);
+
+    await page.fill('#email', 'ana.e2e@correo.cl');
+    await page.click('#submit');
+    assert.match(await message(), /aceptar/);
+    assert.equal(posts.length, 0, 'no debe enviar nada al servidor sin completar y aceptar');
+
+    await page.check('#consent');
+    await page.click('#submit');
+    await page.waitForSelector('#result:not([hidden])', { timeout: 20000 });
+    assert.deepEqual(posts[0], { url: bad.url, name: 'Ana Pérez', email: 'ana.e2e@correo.cl', consent: true });
+    assert.match(await page.textContent('#history'), /analizada 1 vez/);
+    assert.equal(await page.isVisible('#contact'), true, 'con hallazgos debe mostrar el contacto de admi.cl');
+    assert.equal(await page.getAttribute('#contact a.btn-link', 'href'), 'https://admi.cl');
+
+    // Segunda consulta del mismo sitio: aviso de espera de 5 horas
+    await page.click('#again');
+    await page.fill('#url', bad.url);
+    await page.click('#submit');
+    await page.waitForSelector('#cooldown:not([hidden])');
+    assert.match(await page.textContent('#cooldown'), /cada 5 horas/);
+
+    // Sin cookies ni almacenamiento en el navegador
+    assert.deepEqual(await context.cookies(), []);
+    assert.equal(await page.evaluate(() => localStorage.length + sessionStorage.length), 0);
+
+    // Se guardó la consulta con nombre y correo
+    assert.ok(await waitFor(() => readConsultas(dataDir).some((r) => r.email === 'ana.e2e@correo.cl' && r.name === 'Ana Pérez')));
+    assert.equal(readConsultas(dataDir).length, 2, 'cada consulta con resultado queda registrada (incluida la repetida)');
+
+    // Descarga del informe PDF desde la interfaz
+    const [download] = await Promise.all([page.waitForEvent('download'), page.click('#download')]);
+    const file = path.join(outDir, 'e2e-informe.pdf');
+    await download.saveAs(file);
+    assert.equal(fs.readFileSync(file).subarray(0, 5).toString(), '%PDF-');
+    const txt = spawnSync('pdftotext', [file, '-'], { encoding: 'utf8' });
+    if (!txt.error) assert.ok(!/ana\.e2e|Ana Pérez/.test(txt.stdout), 'el informe no debe incluir los datos personales de quien consulta');
+
+    // La política describe los datos que ahora se piden
+    await page.goto(`${srv.base}/privacidad`);
+    const policy = await page.textContent('main');
+    assert.match(policy, /nombre y tu correo/i);
+    assert.match(policy, /no solicitamos RUT ni dirección/i);
+    assert.match(policy, /consentimiento/i);
+
+    // Móvil: sin desborde horizontal
+    await page.setViewportSize({ width: 390, height: 800 });
+    await page.goto(srv.base);
+    assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth), 'no debe haber scroll horizontal en móvil');
+    await page.screenshot({ path: path.join(outDir, 'e2e-movil.png') });
+    await page.setViewportSize({ width: 1100, height: 900 });
+    await page.screenshot({ path: path.join(outDir, 'e2e-escritorio.png') });
+
+    assert.deepEqual(errors, [], 'no debe haber errores de consola (la CSP estricta no bloquea nada)');
+  } finally { await browser.close(); srv.child.kill(); }
+});
+
+test('cifrado en reposo: data/ no contiene texto legible, migra datos antiguos y rechaza claves incorrectas', async () => {
+  const secure = require('../src/secure');
+  const key = require('node:crypto').randomBytes(32);
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'auditor-enc-'));
+  const file = path.join(dir, 'consultas.json');
+
+  // Archivo antiguo en texto plano: se lee y se reescribe cifrado.
+  fs.writeFileSync(file, JSON.stringify({ version: 1, records: [{ at: new Date().toISOString(), host: 'a.cl', name: 'Ana Pérez', email: 'ana@correo.cl' }] }));
+  const c = new Consultations(file, { retentionMs: 1e12, key });
+  await c.persist();
+  const disk = fs.readFileSync(file, 'utf8');
+  assert.ok(!disk.includes('ana@correo.cl') && !disk.includes('Ana'), 'no debe haber datos legibles en disco');
+  assert.equal(JSON.parse(disk).enc, 'AUD1');
+  assert.equal(c.find('ana@correo.cl').length, 1);
+
+  // Se vuelve a leer con la misma clave.
+  c.add({ name: 'Luis', email: 'luis@correo.cl', host: 'b.cl' });
+  await c.persist();
+  assert.equal(new Consultations(file, { retentionMs: 1e12, key }).records.length, 2);
+
+  // Clave incorrecta, falta de clave o archivo alterado: error y el archivo no se toca.
+  const before = fs.readFileSync(file, 'utf8');
+  assert.throws(() => new Consultations(file, { retentionMs: 1e12, key: require('node:crypto').randomBytes(32) }), /DATA_KEY/);
+  assert.throws(() => new Consultations(file, { retentionMs: 1e12, key: null }), /falta DATA_KEY/);
+  const tampered = JSON.parse(before); tampered.data = Buffer.from('x'.repeat(40)).toString('base64');
+  fs.writeFileSync(file, JSON.stringify(tampered));
+  assert.throws(() => new Consultations(file, { retentionMs: 1e12, key }), /descifrar/);
+
+  // Un archivo no puede pasarse por otro (el nombre va autenticado).
+  fs.writeFileSync(path.join(dir, 'registry.json'), before);
+  assert.throws(() => new Registry(path.join(dir, 'registry.json'), { cooldownMs: 0, retentionMs: 1e12, key }), /descifrar/);
+
+  // Validación de la clave.
+  assert.throws(() => secure.loadKey('corta'), /32 bytes/);
+  assert.equal(secure.loadKey(key.toString('hex')).equals(key), true);
+});
+
+test('.env: se lee sin pisar variables existentes, con comillas y comentarios', () => {
+  const { parseEnv, loadEnv } = require('../src/env');
+  assert.deepEqual(parseEnv('# nota\nA=1\nB="hola mundo"\nexport C=x # comentario\n\nD=\n'), { A: '1', B: 'hola mundo', C: 'x', D: '' });
+  const file = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'env-')), '.env');
+  fs.writeFileSync(file, 'ENV_TEST_A=desde-archivo\nENV_TEST_B=nuevo\n');
+  process.env.ENV_TEST_A = 'del-entorno';
+  assert.equal(loadEnv(file), true);
+  assert.equal(process.env.ENV_TEST_A, 'del-entorno');
+  assert.equal(process.env.ENV_TEST_B, 'nuevo');
+  assert.equal(loadEnv(path.join(os.tmpdir(), 'no-existe.env')), false);
+});
+
+test('administrador: contraseñas con hash, sesiones y bloqueo por intentos fallidos', () => {
+  const a = require('../src/admin');
+  const hash = a.hashPassword('clave-muy-larga-123');
+  assert.ok(hash.startsWith('scrypt$') && !hash.includes('clave-muy-larga'));
+  assert.notEqual(hash, a.hashPassword('clave-muy-larga-123'), 'cada hash lleva su propia sal');
+  assert.equal(a.verifyPassword('clave-muy-larga-123', hash), true);
+  assert.equal(a.verifyPassword('otra', hash), false);
+  assert.equal(a.verifyPassword('x', 'basura'), false);
+
+  const s = new a.Sessions();
+  const t0 = Date.now();
+  const { token } = s.create(t0);
+  assert.equal(s.valid(token, t0 + 1000), true);
+  assert.equal(s.valid('falso', t0), false);
+  assert.equal(s.valid(token, t0 + 1000 + a.IDLE_MS + 1), false, 'vence por inactividad');
+  const second = s.create(t0).token;
+  s.destroy(second);
+  assert.equal(s.valid(second, t0), false);
+
+  const th = new a.LoginThrottle();
+  for (let i = 0; i < 5; i += 1) th.fail('1.2.3.4', t0);
+  assert.ok(th.blockedFor('1.2.3.4', t0 + 1000) > 0);
+  assert.equal(th.blockedFor('5.6.7.8', t0), 0);
+  assert.equal(th.blockedFor('1.2.3.4', t0 + 16 * 60 * 1000), 0, 'el bloqueo termina');
+});
+
+test('administrador: inicio de sesión, listado de sitios con quién los auditó y sin sesión no se ve nada', async () => {
+  const { hashPassword } = require('../src/admin');
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'admin-data-'));
+  const env = { AUDIT_ALLOW_PRIVATE: '1', AUDIT_COOLDOWN_HOURS: '5', AUDIT_RATE_PER_MIN: '1000', DATA_DIR: dir, ADMIN_USER: 'jefe', ADMIN_PASSWORD_HASH: hashPassword('contraseña-segura-1') };
+  const srv = await startServer(env);
+  const open = await startServer({ AUDIT_ALLOW_PRIVATE: '1', DATA_DIR: fs.mkdtempSync(path.join(os.tmpdir(), 'admin-off-')), ADMIN_USER: '', ADMIN_PASSWORD_HASH: '', ADMIN_TOKEN: '' });
+  try {
+    const json = (route, body, headers = {}) => fetch(`${srv.base}${route}`, { method: 'POST', headers: { 'Content-Type': 'application/json', ...headers }, body: JSON.stringify(body) });
+
+    // Sin configurar, el panel no existe
+    assert.equal((await fetch(`${open.base}/api/admin/sites`)).status, 404);
+    assert.equal((await fetch(`${open.base}/api/admin/login`, { method: 'POST', body: '{}' })).status, 404);
+
+    // Sin sesión no se ve nada
+    assert.equal((await fetch(`${srv.base}/api/admin/sites`)).status, 401);
+    assert.equal((await fetch(`${srv.base}/api/admin/sites`, { headers: { Authorization: 'Bearer inventado' } })).status, 401);
+
+    // Dos personas auditan el mismo sitio (la segunda ve el resultado en caché)
+    await rawPost(srv.base, { url: bad.url, name: 'Ana Pérez', email: 'ana@correo.cl', consent: true });
+    await rawPost(srv.base, { url: bad.url, name: 'Luis Soto', email: 'luis@correo.cl', consent: true });
+
+    const wrong = await json('/api/admin/login', { user: 'jefe', password: 'incorrecta' });
+    assert.equal(wrong.status, 401);
+    assert.equal((await json('/api/admin/login', { user: 'otro', password: 'contraseña-segura-1' })).status, 401);
+
+    const login = await json('/api/admin/login', { user: 'jefe', password: 'contraseña-segura-1' });
+    assert.equal(login.status, 200);
+    const { token } = await login.json();
+    const auth = { Authorization: `Bearer ${token}` };
+
+    const report = await (await fetch(`${srv.base}/api/admin/sites`, { headers: auth })).json();
+    assert.equal(report.totals.sites, 1);
+    const site = report.sites[0];
+    assert.equal(site.count, 1, 'una sola revisión real');
+    assert.equal(site.requesters.length, 2, 'dos personas consultaron el sitio');
+    assert.deepEqual(site.requesters.map((r) => r.email).sort(), ['ana@correo.cl', 'luis@correo.cl']);
+    assert.ok(typeof site.score === 'number');
+
+    // El token de sesión también sirve para los derechos de acceso y supresión
+    const exp = await json('/api/admin/consultas/export', { email: 'ana@correo.cl' }, auth);
+    assert.equal((await exp.json()).records.length, 1);
+
+    // Cerrar sesión invalida el token
+    assert.equal((await json('/api/admin/logout', {}, auth)).status, 200);
+    assert.equal((await fetch(`${srv.base}/api/admin/sites`, { headers: auth })).status, 401);
+
+    // La página existe, no se indexa y no deja ver datos sin iniciar sesión
+    const page = await fetch(`${srv.base}/admin`);
+    assert.equal(page.status, 200);
+    assert.match(page.headers.get('x-robots-tag') || '', /noindex/);
+    assert.ok(!(await page.text()).includes('ana@correo.cl'));
+
+    // Bloqueo tras 5 intentos fallidos (el éxito anterior reinició el contador)
+    for (let i = 0; i < 5; i += 1) await json('/api/admin/login', { user: 'jefe', password: `mal${i}` });
+    assert.equal((await json('/api/admin/login', { user: 'jefe', password: 'contraseña-segura-1' })).status, 429);
+
+    const logs = srv.logs();
+    assert.ok(!/contraseña-segura|incorrecta|Ana|correo\.cl|scrypt\$/.test(logs), 'los logs no deben contener contraseñas, hashes ni datos personales');
+  } finally { srv.child.kill(); open.child.kill(); }
+});
+
+test('administración (Playwright): botón en la portada y texto legible sobre su fondo en modo claro y oscuro', { skip: !playwright && 'Playwright no instalado' }, async () => {
+  const { hashPassword } = require('../src/admin');
+  const srv = await startServer({
+    AUDIT_ALLOW_PRIVATE: '1', AUDIT_COOLDOWN_HOURS: '5', AUDIT_RATE_PER_MIN: '1000', RENDER_JS: 'off',
+    DATA_DIR: fs.mkdtempSync(path.join(os.tmpdir(), 'admin-ui-')), ADMIN_USER: 'jefe', ADMIN_PASSWORD_HASH: hashPassword('contraseña-segura-1'),
+  });
+  const browser = await playwright.chromium.launch();
+
+  // Razón de contraste WCAG entre el color del texto y el fondo que realmente queda detrás.
+  const contrastReport = (page) => page.evaluate(() => {
+    const parse = (c) => (c.match(/[\d.]+/g) || []).map(Number);
+    const lum = ([r, g, b]) => {
+      const f = (v) => { v /= 255; return v <= 0.03928 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4; };
+      return 0.2126 * f(r) + 0.7152 * f(g) + 0.0722 * f(b);
+    };
+    const ratio = (a, b) => { const [x, y] = [lum(a), lum(b)].sort((p, q) => q - p); return (x + 0.05) / (y + 0.05); };
+    const backgrounds = (el) => {
+      for (let n = el; n; n = n.parentElement) {
+        const cs = getComputedStyle(n);
+        if (cs.backgroundImage.includes('gradient')) return (cs.backgroundImage.match(/rgba?\([^)]*\)/g) || []).map(parse);
+        const c = parse(cs.backgroundColor);
+        if (c.length && (c.length === 3 || c[3] === 1)) return [c];
+      }
+      return [[255, 255, 255]];
+    };
+    const out = [];
+    const visible = (el) => { const r = el.getBoundingClientRect(); return r.width > 0 && r.height > 0 && getComputedStyle(el).visibility !== 'hidden'; };
+    document.querySelectorAll('h1, h2, p, label span, label, a, button, th, td, li, input').forEach((el) => {
+      if (!visible(el) || !(el.textContent || el.placeholder || el.value || '').trim()) return;
+      if (el.tagName === 'INPUT' && el.type === 'checkbox') return;
+      const fg = parse(getComputedStyle(el).color);
+      const bgs = el.tagName === 'INPUT' ? [parse(getComputedStyle(el).backgroundColor)] : backgrounds(el);
+      const worst = Math.min(...bgs.map((bg) => ratio(fg.slice(0, 3), bg.slice(0, 3))));
+      // Cada elemento se evalúa con su propio texto; los contenedores sin texto propio se omiten.
+      const own = [...el.childNodes].some((c) => c.nodeType === 3 && c.textContent.trim()) || el.tagName === 'INPUT';
+      if (own) out.push({ text: (el.textContent || el.placeholder || '').trim().slice(0, 30), ratio: worst });
+    });
+    return out;
+  });
+
+  try {
+    for (const scheme of ['light', 'dark']) {
+      const page = await (await browser.newContext({ colorScheme: scheme, viewport: { width: 1100, height: 800 } })).newPage();
+
+      // Portada: botón de inicio de sesión que lleva a /admin
+      await page.goto(srv.base);
+      assert.equal(await page.textContent('#admin-link'), 'Iniciar sesión');
+      assert.equal(await page.getAttribute('#admin-link', 'href'), '/admin');
+      await rawPost(srv.base, { url: srv.base, name: 'Ana Pérez', email: 'ana@correo.cl', consent: true }).catch(() => {});
+
+      // Pantalla de acceso
+      await page.click('#admin-link');
+      await page.waitForURL(/\/admin$/);
+      let low = (await contrastReport(page)).filter((r) => r.ratio < 4.5);
+      assert.deepEqual(low, [], `contraste insuficiente en /admin (${scheme}, acceso)`);
+
+      // Panel con datos
+      await page.fill('#user', 'jefe');
+      await page.fill('#password', 'contraseña-segura-1');
+      await page.click('#login-submit');
+      await page.waitForSelector('#panel-view:not([hidden])');
+      await page.waitForSelector('#rows tr');
+      await page.click('#rows button');
+      low = (await contrastReport(page)).filter((r) => r.ratio < 4.5);
+      assert.deepEqual(low, [], `contraste insuficiente en /admin (${scheme}, panel)`);
+
+      // De vuelta en la portada el acceso lleva al panel
+      await page.goto(srv.base);
+      assert.equal(await page.textContent('#admin-link'), 'Panel de administración');
+      await page.close();
+    }
+  } finally { await browser.close(); srv.child.kill(); }
+});

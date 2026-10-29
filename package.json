@@ -1,0 +1,13 @@
+{
+  "name": "auditor-ley-21719",
+  "version": "1.0.0",
+  "description": "Auditor web de referencia para la Ley 21.719 (protección de datos personales, Chile). Sin dependencias externas.",
+  "main": "src/server.js",
+  "private": true,
+  "engines": { "node": ">=20" },
+  "scripts": {
+    "start": "node src/server.js",
+    "dev": "node --watch src/server.js",
+    "test": "node test/run.js"
+  }
+}
