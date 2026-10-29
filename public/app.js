@@ -132,14 +132,15 @@
   function renderCategories(data) {
     const root = $('categories');
     root.replaceChildren();
-    data.categories.forEach((cat) => {
+    data.categories.forEach((cat, index) => {
       const head = el(
         'div',
         { class: 'flex items-center gap-3.5 px-[18px] py-3.5 border-b border-line bg-na-bg' },
         el('h4', { class: 'm-0 flex-1 text-[17px] font-bold text-brand' }, cat.name),
         el('div', { class: 'hidden sm:block w-[120px] h-2 rounded-full bg-line overflow-hidden', 'aria-hidden': 'true' }, (() => {
-          const bar = el('span', { class: `block h-full ${barClass(cat.score)}` });
-          bar.style.width = `${cat.score === null ? 0 : cat.score}%`;
+          const bar = el('span', { class: `block h-full w-0 transition-[width] duration-[900ms] ease-out ${barClass(cat.score)}` });
+          // Se llena después de pintar la tarjeta, con retraso escalonado por categoría.
+          requestAnimationFrame(() => requestAnimationFrame(() => { bar.style.width = `${cat.score === null ? 0 : cat.score}%`; }));
           return bar;
         })()),
         el('span', { class: 'min-w-[54px] text-right font-extrabold tabular-nums' }, cat.score === null ? '—' : `${cat.score}%`),
@@ -153,7 +154,8 @@
           el('div', {}, el('h5', { class: 'mb-0.5 text-base font-bold' }, item.title, el('span', { class: `inline-block ml-2 px-2 py-px rounded-full text-[11px] tracking-[.04em] align-[2px] ${st.chip}` }, st.tag)), el('p', { class: 'm-0 text-[15px] text-muted' }, item.detail)),
         );
       });
-      const block = el('section', { class: 'category mb-[18px] bg-card border border-line rounded-[14px] overflow-hidden', 'data-issues': String(cat.items.filter((i) => i.status === 'fail' || i.status === 'partial').length) }, head, ...items);
+      const block = el('section', { class: 'category animate-fade-up mb-[18px] bg-card border border-line rounded-[14px] overflow-hidden', 'data-issues': String(cat.items.filter((i) => i.status === 'fail' || i.status === 'partial').length) }, head, ...items);
+      block.style.animationDelay = `${Math.min(index, 6) * 90}ms`;
       root.append(block);
     });
   }

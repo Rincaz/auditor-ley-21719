@@ -52,4 +52,14 @@
   /* El atributo hidden debe ganar siempre, aunque una utilidad (flex, grid…) defina display. */
   [hidden] { display: none !important; }
   html { -webkit-text-size-adjust: 100%; }
+
+  /* Quien pide menos movimiento en su sistema no ve animaciones ni transiciones largas. */
+  @media (prefers-reduced-motion: reduce) {
+    *, ::before, ::after {
+      animation-duration: .01ms !important;
+      animation-iteration-count: 1 !important;
+      animation-delay: 0ms !important;
+      transition-duration: .01ms !important;
+    }
+  }
 }
