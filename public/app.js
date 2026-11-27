@@ -252,7 +252,9 @@
     const download = $('download');
     download.disabled = locked;
     download.classList.toggle('skeleton-btn', locked);
-    $('download-unlock').hidden = !locked;
+    const wrap = $('download-wrap');
+    wrap.classList.toggle('is-locked', locked);
+    if (locked) wrap.setAttribute('data-tip', 'Crea una cuenta para descargarlo'); else wrap.removeAttribute('data-tip');
     $('detail-lock').hidden = !locked;
     $('only-issues').disabled = locked;
     $('categories').classList.toggle('is-locked-wrap', locked);
@@ -295,7 +297,8 @@
 
   $('auth-open').addEventListener('click', () => auth.open('login'));
   $('auth-logout').addEventListener('click', () => auth.logout());
-  $('download-unlock').addEventListener('click', () => auth.open('register'));
+  // El botón deshabilitado no recibe clics: el contenedor abre el registro mientras esté bloqueado
+  $('download-wrap').addEventListener('click', () => { if ($('download-wrap').classList.contains('is-locked')) auth.open('register'); });
   $('lock-register').addEventListener('click', () => auth.open('register'));
   $('lock-login').addEventListener('click', () => auth.open('login'));
 

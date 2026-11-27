@@ -717,7 +717,11 @@ test('E2E (Playwright): formulario con nombre y correo, validaciones, consentimi
     assert.ok(anon.categories.every((c) => c.locked && c.items === undefined), 'la API no entrega el detalle a visitantes');
 
     // Registro con verificación por SMS desde la interfaz
-    await page.click('#download-unlock');
+    // Sugerencia al pasar el mouse sobre el botón bloqueado
+    await page.hover('#download-wrap');
+    assert.equal(await page.getAttribute('#download-wrap', 'data-tip'), 'Crea una cuenta para descargarlo');
+    await page.waitForFunction(() => getComputedStyle(document.getElementById('download-wrap'), '::after').opacity === '1');
+    await page.click('#download-wrap');
     await page.waitForSelector('#auth-dialog[open]');
     await page.fill('#reg-name', 'Ana Pérez');
     await page.fill('#reg-email', 'ana.e2e@correo.cl');
