@@ -27,7 +27,7 @@ OPERATOR_NAME="Razón Social SpA" OPERATOR_RUT="76.123.456-7" \
 OPERATOR_ADDRESS="Calle 123, Santiago" OPERATOR_EMAIL="privacidad@tudominio.cl" \
 node src/server.js              # http://localhost:3000
 
-node test/run.js                # 34 pruebas (incluye prueba E2E con Playwright)
+node test/run.js                # 41 pruebas (incluye prueba E2E con Playwright)
 # Con Playwright global: NODE_PATH=$(npm root -g) node test/run.js
 ```
 
@@ -45,7 +45,10 @@ Se leen del entorno o de un archivo `.env` (ver `.env.example`; `.env` está en 
 | `AUDIT_COOLDOWN_HOURS` | `5` | Espera mínima para volver a auditar el mismo sitio |
 | `DATA_DIR` | `./data` | Carpeta del registro (`registry.json`, permisos 600) |
 | `REGISTRY_RETENTION_DAYS` | `730` | Días de conservación del registro de sitios y de las consultas (nombre/correo) |
-| `RENDER_JS` | `auto` | `off` desactiva el navegador real |
+| `RENDER_JS` | `always` | `auto` solo renderiza si hace falta; `off` lo desactiva |
+| `RENDER_AUTOINSTALL` | `1` | `0` evita instalar Playwright/Chromium solo al iniciar |
+| `SMS_PROVIDER` | `twilio`/`console` | `twilio`, `console` (imprime el código en el log, solo desarrollo) o `memory` (tests) |
+| `TWILIO_ACCOUNT_SID`, `TWILIO_AUTH_TOKEN`, `TWILIO_FROM` o `TWILIO_MESSAGING_SERVICE_SID` | — | Credenciales para enviar SMS reales |
 | `RENDER_NO_SANDBOX` | `0` | `1` si Chromium corre como root en un contenedor |
 | `AUDIT_TIMEOUT_MS` / `AUDIT_MAX_BYTES` | `12000` / `2097152` | Límites por solicitud al sitio auditado |
 | `AUDIT_RATE_PER_MIN` / `AUDIT_MAX_CONCURRENT` | `8` / `5` | Solicitudes por minuto por IP / auditorías simultáneas |
@@ -81,6 +84,19 @@ curl -X POST localhost:3000/api/admin/consultas/delete -H "Authorization: Bearer
 ```
 - **Cifrado de `data/`:** `registry.json` y `consultas.json` se escriben cifrados con `DATA_KEY` (IV aleatorio por escritura, nombre de archivo autenticado). El servidor no arranca sin clave. Los archivos antiguos en texto plano se migran solos. Con una clave incorrecta o un archivo alterado el servidor se detiene sin sobrescribir nada. **Guarda la clave fuera de `data/` y respáldala: sin ella los datos no se recuperan.**
 - `data/` contiene datos personales: respáldala y protégela como tal, y no la versiones (`.gitignore` ya la excluye).
+
+## Cuentas y verificación por SMS (MFA)
+
+- Botón **Iniciar sesión** (cabecera): sirve para usuarios y administradores; desde ahí también se **registra** una cuenta (nombre, correo, teléfono, contraseña y consentimiento).
+- Al registrarse se envía un **código de 6 dígitos por SMS** al teléfono (formato E.164; móvil chileno `+569XXXXXXXX`). Vence a los 5 min, 5 intentos, un solo uso, reenvío cada 60 s. En cada inicio de sesión de usuario se vuelve a pedir un código.
+- Los administradores entran con usuario y contraseña (sin SMS).
+- Sin sesión, el **detalle de la revisión** y el botón **Descargar informe (PDF)** aparecen como *skeleton* bloqueados. El servidor no envía el detalle a anónimos (no es solo CSS); tras iniciar sesión se obtiene de `/api/audit/report`.
+- `data/users.json` va cifrado (AES-256-GCM); contraseñas con scrypt y códigos con hash salado. Límites de envío: 6/h por IP y 4/h por teléfono.
+- Sin credenciales de Twilio, el código se imprime en la consola del servidor (solo desarrollo).
+
+## Auditoría de JavaScript siempre activa
+
+Con `RENDER_JS=always` cada revisión se renderiza con Chromium. Al iniciar, el servidor ejecuta internamente `npm install playwright` y `npx playwright install chromium` si faltan, y vigila el navegador cada 60 s para relanzarlo si se cae. Estado en `/api/health`.
 
 ## Panel de administrador (`/admin`)
 
@@ -130,7 +146,7 @@ src/net.js        Cliente HTTP con protección SSRF (IP validada al conectar y e
 src/render.js     Navegador real opcional, con validación de cada petición
 src/html.js       Lector de HTML liviano
 public/           Interfaz, política de privacidad y generador de PDF
-test/run.js       34 pruebas: puntajes, registro, espera, contacto, TLS, navegador, SSRF, PDF, autoauditoría, formulario y E2E con Playwright
+test/run.js       41 pruebas: puntajes, registro, espera, contacto, TLS, navegador, SSRF, PDF, autoauditoría, formulario y E2E con Playwright
 ```
 
 ## Cómo se calcula el porcentaje

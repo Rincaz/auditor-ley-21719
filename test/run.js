@@ -2,6 +2,9 @@
 
 // Pruebas sin dependencias externas: `node test/run.js`
 process.env.AUDIT_ALLOW_PRIVATE = '1'; // solo para los sitios de prueba locales
+process.env.RENDER_JS = 'auto'; // las pruebas heredadas miden el modo por demanda; el modo permanente tiene sus propias pruebas
+process.env.SMS_PROVIDER = 'memory'; // los SMS quedan en memoria, nunca salen a Internet
+process.env.RENDER_AUTOINSTALL = '0';
 process.env.AUDIT_COOLDOWN_HOURS = '0'; // la espera se prueba con instancias propias del registro
 process.env.DATA_DIR = require('node:fs').mkdtempSync(require('node:path').join(require('node:os').tmpdir(), 'auditor-data-'));
 process.env.DATA_KEY = require('node:crypto').randomBytes(32).toString('hex'); // los datos se cifran también en las pruebas
@@ -639,7 +642,7 @@ try { playwright = require('playwright'); } catch { /* opcional */ }
 
 test('E2E (Playwright): formulario con nombre y correo, validaciones, consentimiento y privacidad', { skip: !playwright && 'Playwright no instalado' }, async () => {
   const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'e2e-data-')); // carpeta propia: sin historial previo
-  const srv = await startServer({ AUDIT_ALLOW_PRIVATE: '1', AUDIT_COOLDOWN_HOURS: '5', AUDIT_RATE_PER_MIN: '1000', DATA_DIR: dataDir });
+  const srv = await startServer({ AUDIT_ALLOW_PRIVATE: '1', AUDIT_COOLDOWN_HOURS: '5', AUDIT_RATE_PER_MIN: '1000', DATA_DIR: dataDir, SMS_PROVIDER: 'console' });
   const browser = await playwright.chromium.launch();
   try {
     const context = await browser.newContext({ viewport: { width: 1100, height: 900 } });
@@ -703,6 +706,41 @@ test('E2E (Playwright): formulario con nombre y correo, validaciones, consentimi
     assert.ok(await waitFor(() => readConsultas(dataDir).some((r) => r.email === 'ana.e2e@correo.cl' && r.name === 'Ana Pérez')));
     assert.equal(readConsultas(dataDir).length, 2, 'cada consulta con resultado queda registrada (incluida la repetida)');
 
+    // Sin cuenta: PDF como skeleton deshabilitado y detalle bloqueado (el servidor ni siquiera lo envía)
+    assert.equal(await page.isDisabled('#download'), true);
+    assert.equal(await page.locator('#download.skeleton-btn').count(), 1);
+    assert.equal(await page.isVisible('#detail-lock'), true);
+    assert.ok(await page.locator('#categories .skeleton').count() > 0, 'el detalle se ve como skeleton');
+    assert.equal(await page.locator('#categories .item.fail, #categories .item.ok').count(), 0, 'no hay criterios reales visibles');
+    const anon = await (await post(srv.base, { url: bad.url })).json();
+    assert.equal(anon.locked, true);
+    assert.ok(anon.categories.every((c) => c.locked && c.items === undefined), 'la API no entrega el detalle a visitantes');
+
+    // Registro con verificación por SMS desde la interfaz
+    await page.click('#download-unlock');
+    await page.waitForSelector('#auth-dialog[open]');
+    await page.fill('#reg-name', 'Ana Pérez');
+    await page.fill('#reg-email', 'ana.e2e@correo.cl');
+    await page.fill('#reg-phone', '+56 9 8765 4321');
+    await page.fill('#reg-password', 'clave-muy-segura-2026');
+    await page.check('#reg-consent');
+    await page.click('#register-submit');
+    await page.waitForSelector('#code-form:not([hidden])');
+    const smsCode = () => { const all = [...srv.logs().matchAll(/Código de verificación: (\d{6})/g)]; return all.length ? all[all.length - 1][1] : null; };
+    assert.ok(await waitFor(() => smsCode()), 'el SMS de desarrollo debe llegar a la consola del servidor');
+    await page.fill('#code-input', '000000');
+    await page.click('#code-submit');
+    await page.waitForSelector('#code-error:not([hidden])');
+    assert.match(await page.textContent('#code-error'), /incorrecto/i);
+    await page.fill('#code-input', smsCode());
+    await page.click('#code-submit');
+    await page.waitForSelector('#auth-dialog:not([open])', { state: 'attached' });
+    await page.waitForSelector('#download:not([disabled])');
+    assert.equal(await page.isVisible('#detail-lock'), false);
+    assert.ok(await page.locator('#categories .item').count() > 0, 'con cuenta se ve el detalle');
+    assert.equal(await page.locator('#categories .skeleton').count(), 0);
+    assert.match(await page.textContent('#user-name'), /Ana Pérez/);
+
     // Descarga del informe PDF desde la interfaz
     const [download] = await Promise.all([page.waitForEvent('download'), page.click('#download')]);
     const file = path.join(outDir, 'e2e-informe.pdf');
@@ -726,7 +764,9 @@ test('E2E (Playwright): formulario con nombre y correo, validaciones, consentimi
     await page.setViewportSize({ width: 1100, height: 900 });
     await page.screenshot({ path: path.join(outDir, 'e2e-escritorio.png') });
 
-    assert.deepEqual(errors, [], 'no debe haber errores de consola (la CSP estricta no bloquea nada)');
+    // El 400 del código erróneo enviado a propósito es esperado
+    const unexpected = errors.filter((e) => !/status of 400/.test(e));
+    assert.deepEqual(unexpected, [], 'no debe haber errores de consola (la CSP estricta no bloquea nada)');
   } finally { await browser.close(); srv.child.kill(); }
 });
 
@@ -910,15 +950,28 @@ test('administración (Playwright): botón en la portada y texto legible sobre s
     for (const scheme of ['light', 'dark']) {
       const page = await (await browser.newContext({ colorScheme: scheme, viewport: { width: 1100, height: 800 } })).newPage();
 
-      // Portada: botón de inicio de sesión que lleva a /admin
+      // Portada: el botón abre la ventana de acceso y el administrador entra por el mismo formulario
       await page.goto(srv.base);
-      assert.equal(await page.textContent('#admin-link'), 'Iniciar sesión');
-      assert.equal(await page.getAttribute('#admin-link', 'href'), '/admin');
+      assert.equal((await page.textContent('#auth-open')).trim(), 'Iniciar sesión');
+      assert.equal(await page.isVisible('#admin-link'), false, 'sin sesión no se ofrece el panel');
       await rawPost(srv.base, { url: srv.base, name: 'Ana Pérez', email: 'ana@correo.cl', consent: true }).catch(() => {});
+      await page.click('#auth-open');
+      await page.waitForSelector('#auth-dialog[open]');
+      let dialogLow = (await contrastReport(page)).filter((r) => r.ratio < 4.5);
+      assert.deepEqual(dialogLow, [], `contraste insuficiente en la ventana de acceso (${scheme})`);
+      await page.fill('#login-id', 'jefe');
+      await page.fill('#login-password', 'contraseña-segura-1');
+      await page.click('#login-submit');
+      await page.waitForSelector('#admin-link:not([hidden])');
+      assert.equal((await page.textContent('#admin-link')).trim(), 'Panel de administración');
+      assert.equal(await page.getAttribute('#admin-link', 'href'), '/admin');
 
-      // Pantalla de acceso
+      // El panel reutiliza la sesión; se cierra para probar también la pantalla de acceso
       await page.click('#admin-link');
       await page.waitForURL(/\/admin$/);
+      await page.waitForSelector('#panel-view:not([hidden])');
+      await page.click('#logout');
+      await page.waitForSelector('#login-view:not([hidden])');
       let low = (await contrastReport(page)).filter((r) => r.ratio < 4.5);
       assert.deepEqual(low, [], `contraste insuficiente en /admin (${scheme}, acceso)`);
 
@@ -934,8 +987,210 @@ test('administración (Playwright): botón en la portada y texto legible sobre s
 
       // De vuelta en la portada el acceso lleva al panel
       await page.goto(srv.base);
-      assert.equal(await page.textContent('#admin-link'), 'Panel de administración');
+      await page.waitForSelector('#admin-link:not([hidden])');
+      assert.equal((await page.textContent('#admin-link')).trim(), 'Panel de administración');
       await page.close();
     }
   } finally { await browser.close(); srv.child.kill(); }
+});
+
+/* ------------------------- cuentas, segundo factor y auditoría JS permanente ------------------------- */
+
+test('teléfonos: se normalizan a E.164 y solo se aceptan celulares chilenos con +56 9', () => {
+  const { normalizePhone, maskPhone } = require('../src/accounts');
+  assert.equal(normalizePhone('+56 9 1234 5678'), '+56912345678');
+  assert.equal(normalizePhone('9 8765 4321'), '+56987654321');
+  assert.equal(normalizePhone('56987654321'), '+56987654321');
+  assert.equal(normalizePhone('0056 9 8765 4321'), '+56987654321');
+  assert.equal(normalizePhone('+1 (415) 555-2671'), '+14155552671');
+  for (const bad of ['', 'abc', '12345', '+56 2 2345 6789', '+56 9 123', '812345678', null, 5, '+0123456789']) assert.equal(normalizePhone(bad), null, String(bad));
+  assert.ok(!maskPhone('+56987654321').includes('8765'), 'el teléfono se muestra enmascarado');
+});
+
+test('códigos MFA: vencen, limitan intentos, se usan una vez y se pueden reenviar con espera', () => {
+  const { Challenges, TTL_MS, MAX_ATTEMPTS } = require('../src/mfa');
+  const t0 = 1_000_000;
+  const c = new Challenges();
+
+  let ch = c.create({ userId: 'u1', purpose: 'login' }, t0);
+  assert.match(ch.code, /^\d{6}$/);
+  assert.deepEqual(c.verify(ch.id, ch.code, t0 + 1000), { userId: 'u1', purpose: 'login' });
+  assert.equal(c.verify(ch.id, ch.code, t0 + 2000).error, 'expired', 'un código solo sirve una vez');
+
+  ch = c.create({ userId: 'u1', purpose: 'login' }, t0);
+  assert.equal(c.verify(ch.id, ch.code, t0 + TTL_MS + 1).error, 'expired');
+
+  ch = c.create({ userId: 'u1', purpose: 'register' }, t0);
+  const wrong = ch.code === '000000' ? '111111' : '000000';
+  for (let i = 1; i < MAX_ATTEMPTS; i += 1) assert.equal(c.verify(ch.id, wrong, t0 + i).error, 'wrong');
+  assert.equal(c.verify(ch.id, wrong, t0 + 10).error, 'locked');
+  assert.equal(c.verify(ch.id, ch.code, t0 + 11).error, 'expired', 'tras el bloqueo ni el código correcto sirve');
+
+  ch = c.create({ userId: 'u2', purpose: 'login' }, t0);
+  assert.equal(c.resend(ch.id, t0 + 5000).error, 'wait');
+  const again = c.resend(ch.id, t0 + 61000);
+  assert.match(again.code, /^\d{6}$/);
+  assert.equal(c.verify(ch.id, again.code, t0 + 62000).userId, 'u2');
+});
+
+test('API de cuentas: registro con SMS, ingreso con segundo factor, detalle solo para registrados y aislamiento admin/usuario', async () => {
+  const { hashPassword } = require('../src/admin');
+  const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'accounts-'));
+  const srv = await startServer({
+    AUDIT_ALLOW_PRIVATE: '1', AUDIT_COOLDOWN_HOURS: '5', AUDIT_RATE_PER_MIN: '1000', RENDER_JS: 'off', SMS_PROVIDER: 'console',
+    DATA_DIR: dataDir, ADMIN_USER: 'jefe', ADMIN_PASSWORD_HASH: hashPassword('contraseña-segura-1'),
+  });
+  const api = async (route, body, token) => {
+    const res = await fetch(`${srv.base}${route}`, { method: 'POST', headers: { 'Content-Type': 'application/json', ...(token ? { Authorization: `Bearer ${token}` } : {}) }, body: JSON.stringify(body) });
+    return { status: res.status, body: await res.json().catch(() => ({})) };
+  };
+  const lastCode = () => { const all = [...srv.logs().matchAll(/Código de verificación: (\d{6})/g)]; return all.length ? all[all.length - 1][1] : null; };
+  const ana = { name: 'Ana Pérez', email: 'Ana.API@correo.cl', phone: '+56 9 1111 2222', password: 'clave-muy-segura-2026', consent: true };
+
+  try {
+    // Validaciones del registro
+    assert.equal((await api('/api/auth/register', { ...ana, phone: '12345' })).status, 400);
+    assert.equal((await api('/api/auth/register', { ...ana, phone: '+56 2 2345 6789' })).status, 400, 'teléfono fijo');
+    assert.equal((await api('/api/auth/register', { ...ana, password: 'corta1' })).status, 400);
+    assert.equal((await api('/api/auth/register', { ...ana, password: 'sololetrasperolargas' })).status, 400);
+    assert.equal((await api('/api/auth/register', { ...ana, consent: false })).status, 400);
+    assert.equal(lastCode(), null, 'una solicitud inválida no envía SMS');
+
+    // Registro: no hay sesión hasta verificar el teléfono
+    const reg = await api('/api/auth/register', ana);
+    assert.equal(reg.status, 200);
+    assert.equal(reg.body.token, undefined);
+    assert.ok(reg.body.challengeId && reg.body.phoneHint && !reg.body.phoneHint.includes('1111'));
+    const code1 = await (async () => { await waitFor(() => lastCode()); return lastCode(); })();
+    const bad = code1 === '000000' ? '111111' : '000000';
+    assert.equal((await api('/api/auth/verify', { challengeId: reg.body.challengeId, code: bad })).status, 400);
+    assert.equal((await api('/api/auth/resend', { challengeId: reg.body.challengeId })).status, 429, 'el reenvío exige esperar');
+    const ver = await api('/api/auth/verify', { challengeId: reg.body.challengeId, code: code1 });
+    assert.equal(ver.status, 200);
+    assert.equal(ver.body.role, 'user');
+    const userToken = ver.body.token;
+    assert.equal((await api('/api/auth/verify', { challengeId: reg.body.challengeId, code: code1 })).status, 400, 'el desafío se consume');
+
+    const me = await fetch(`${srv.base}/api/auth/me`, { headers: { Authorization: `Bearer ${userToken}` } });
+    assert.equal((await me.json()).email, 'ana.api@correo.cl');
+    assert.equal((await fetch(`${srv.base}/api/auth/me`)).status, 401);
+
+    // Cuenta duplicada
+    assert.equal((await api('/api/auth/register', ana)).status, 409);
+
+    // Detalle: visitantes sin él, registrados con él
+    const site = { url: bad_site_url() };
+    const anon = await api('/api/audit', { ...site, name: 'Visita', email: 'v@correo.cl', consent: true });
+    assert.equal(anon.body.locked, true);
+    assert.ok(typeof anon.body.score === 'number', 'el porcentaje sí es público');
+    assert.ok(anon.body.categories.every((c) => c.items === undefined && c.locked));
+    assert.equal((await api('/api/audit/report', site)).status, 401, 'el detalle exige sesión');
+
+    const full = await api('/api/audit', site, userToken); // sin nombre ni correo: salen de la cuenta
+    assert.equal(full.status, 200);
+    assert.ok(full.body.locked === undefined && full.body.categories.every((c) => Array.isArray(c.items) && c.items.length > 0));
+    const again = await api('/api/audit/report', site, userToken);
+    assert.equal(again.status, 200);
+    assert.equal(again.body.score, anon.body.score);
+    assert.ok(again.body.categories[0].items.length > 0);
+
+    // El token de usuario nunca abre el panel de administración
+    const adminCall = await fetch(`${srv.base}/api/admin/sites`, { headers: { Authorization: `Bearer ${userToken}` } });
+    assert.equal(adminCall.status, 401);
+
+    // Ingreso de usuario: contraseña + SMS
+    assert.equal((await api('/api/auth/login', { identifier: 'ana.api@correo.cl', password: 'incorrecta-123456' })).status, 401);
+    assert.equal((await api('/api/auth/login', { identifier: 'nadie@correo.cl', password: 'incorrecta-123456' })).status, 401);
+    const login = await api('/api/auth/login', { identifier: 'ANA.api@correo.cl', password: ana.password });
+    assert.equal(login.status, 200);
+    assert.equal(login.body.token, undefined, 'la contraseña sola no basta');
+    assert.equal(login.body.purpose, 'login');
+    const code2 = lastCode();
+    assert.equal((await api('/api/auth/verify', { challengeId: login.body.challengeId, code: code2 })).body.role, 'user');
+
+    // Administrador: mismo formulario, sin SMS, y su token sí abre el panel
+    const adm = await api('/api/auth/login', { identifier: 'jefe', password: 'contraseña-segura-1' });
+    assert.equal(adm.body.role, 'admin');
+    const sites = await fetch(`${srv.base}/api/admin/sites`, { headers: { Authorization: `Bearer ${adm.body.token}` } });
+    assert.equal(sites.status, 200);
+
+    // Cerrar sesión invalida el token
+    await api('/api/auth/logout', {}, userToken);
+    assert.equal((await fetch(`${srv.base}/api/auth/me`, { headers: { Authorization: `Bearer ${userToken}` } })).status, 401);
+
+    // Supresión: borrar por correo elimina también la cuenta
+    const del = await api('/api/admin/consultas/delete', { email: 'ana.api@correo.cl' }, adm.body.token);
+    assert.equal(del.body.accountRemoved, 1);
+    assert.equal((await api('/api/auth/login', { identifier: 'ana.api@correo.cl', password: ana.password })).status, 401);
+
+    // Datos en reposo cifrados y sin datos personales en los logs
+    const raw = fs.readFileSync(path.join(dataDir, 'users.json'), 'utf8');
+    assert.ok(raw.includes('"enc"') && !/ana\.api|1111|Pérez/i.test(raw), 'users.json debe estar cifrado');
+    assert.ok(!/ana\.api|1111 2222|56911112222|clave-muy-segura|Pérez/i.test(srv.logs()), 'los logs no deben incluir correo, teléfono ni contraseña');
+  } finally { srv.child.kill(); }
+
+  function bad_site_url() { return bad.url; }
+});
+
+test('API de cuentas: límite de SMS por teléfono y bloqueo tras fallar el código', async () => {
+  const srv = await startServer({ AUDIT_ALLOW_PRIVATE: '1', AUDIT_RATE_PER_MIN: '1000', RENDER_JS: 'off', SMS_PROVIDER: 'console', DATA_DIR: fs.mkdtempSync(path.join(os.tmpdir(), 'sms-limit-')) });
+  const api = async (route, body) => {
+    const res = await fetch(`${srv.base}${route}`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
+    return { status: res.status, body: await res.json().catch(() => ({})) };
+  };
+  try {
+    const base = { name: 'Luis Soto', phone: '+56 9 3333 4444', password: 'clave-muy-segura-2026', consent: true };
+    let challenge = null;
+    for (let i = 0; i < 4; i += 1) {
+      const r = await api('/api/auth/register', { ...base, email: `luis${i}@correo.cl` });
+      assert.equal(r.status, 200, `envío ${i + 1}`);
+      challenge = r.body;
+    }
+    assert.equal((await api('/api/auth/register', { ...base, email: 'luis9@correo.cl' })).status, 429, 'el mismo teléfono no puede recibir SMS sin límite');
+
+    const bad = '000000';
+    let last = null;
+    for (let i = 0; i < 6; i += 1) last = await api('/api/auth/verify', { challengeId: challenge.challengeId, code: bad });
+    assert.ok([400, 429].includes(last.status));
+    assert.equal((await api('/api/auth/verify', { challengeId: challenge.challengeId, code: bad })).status, 400, 'el desafío bloqueado ya no existe');
+  } finally { srv.child.kill(); }
+});
+
+test('auditoría de JavaScript permanente: modo "always" revisa toda página con el navegador real', { skip: !playwright && 'Playwright no instalado' }, async () => {
+  const config = require('../src/config');
+  const previous = config.renderMode;
+  config.renderMode = 'always';
+  try {
+    const result = await runAudit(good.url, { registry: new Registry(path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'always-')), 'registry.json'), { cooldownMs: 0, retentionMs: 1e12 }) });
+    assert.equal(result.rendered, true, 'una página normal también se renderiza');
+    assert.ok(result.notes.some((n) => /navegador real/.test(n)));
+    assert.equal(typeof result.score, 'number');
+
+    config.renderMode = 'auto';
+    const plain = await runAudit(good.url, { registry: new Registry(path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'auto-')), 'registry.json'), { cooldownMs: 0, retentionMs: 1e12 }) });
+    assert.equal(plain.rendered, false, 'en modo auto una página normal no necesita navegador');
+  } finally {
+    config.renderMode = previous;
+    await render.closeBrowser();
+  }
+});
+
+test('auditoría de JavaScript permanente: el navegador queda listo solo y se recupera si se cierra', { skip: !playwright && 'Playwright no instalado' }, async () => {
+  const config = require('../src/config');
+  const previous = config.renderMode;
+  config.renderMode = 'always';
+  try {
+    assert.equal(await render.ensureBrowser(), 'ready');
+    assert.equal(render.renderState(), 'ready');
+    await render.closeBrowser(); // simula que Chromium se cerró
+    assert.equal(await render.ensureBrowser(), 'ready', 'vuelve a abrirlo');
+    const page = await render.renderPage(new URL(good.url));
+    assert.ok(page && page.status === 200 && /<html/i.test(page.html));
+
+    config.renderMode = 'off';
+    assert.equal(await render.ensureBrowser(), 'unavailable', 'en modo off no se prepara nada');
+  } finally {
+    config.renderMode = previous;
+    await render.closeBrowser();
+  }
 });

@@ -47,32 +47,39 @@ function checkCredentials(user, password) {
 }
 
 class Sessions {
-  constructor() {
-    this.map = new Map(); // sha256(token) -> { created, seen }
+  constructor(max = MAX_SESSIONS) {
+    this.max = max;
+    this.map = new Map(); // sha256(token) -> { created, seen, meta }
   }
 
-  create(now = Date.now()) {
+  /** `meta` guarda datos de la sesión (por ejemplo el id del usuario). */
+  create(now = Date.now(), meta = null) {
     this.sweep(now);
-    if (this.map.size >= MAX_SESSIONS) {
+    if (this.map.size >= this.max) {
       const oldest = [...this.map.entries()].sort((a, b) => a[1].seen - b[1].seen)[0];
       this.map.delete(oldest[0]);
     }
     const token = crypto.randomBytes(32).toString('base64url');
-    this.map.set(sha(token).toString('hex'), { created: now, seen: now });
+    this.map.set(sha(token).toString('hex'), { created: now, seen: now, meta });
     return { token, expiresAt: new Date(now + IDLE_MS).toISOString() };
   }
 
   valid(token, now = Date.now()) {
-    if (!token) return false;
+    return this.get(token, now) !== null;
+  }
+
+  /** Devuelve `meta` (o {} si no hay) cuando la sesión es válida y la renueva; si no, null. */
+  get(token, now = Date.now()) {
+    if (!token) return null;
     const id = sha(token).toString('hex');
     const s = this.map.get(id);
-    if (!s) return false;
+    if (!s) return null;
     if (now - s.seen > IDLE_MS || now - s.created > ABSOLUTE_MS) {
       this.map.delete(id);
-      return false;
+      return null;
     }
     s.seen = now; // la sesión se renueva mientras se usa
-    return true;
+    return s.meta || {};
   }
 
   destroy(token) {

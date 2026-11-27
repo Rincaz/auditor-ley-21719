@@ -30,12 +30,11 @@
     'Calculando el porcentaje…',
   ];
 
-  // Si ya hay una sesión de administrador abierta en esta pestaña, el acceso lleva directo al panel.
-  try {
-    if (sessionStorage.getItem('admin-token')) $('admin-link').textContent = 'Panel de administración';
-  } catch (e) { /* sin almacenamiento: queda "Iniciar sesión" */ }
+  const auth = window.Auth;
+  const isMember = () => auth.state.role !== null; // usuario registrado o administrador
 
   let lastResult = null;
+  let lastUrl = '';
   let loadingTimer = null;
 
   /* Crea elementos sin usar innerHTML: todo texto se inserta como texto plano. */
@@ -74,7 +73,7 @@
     try {
       const res = await fetch('/api/audit', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: { 'Content-Type': 'application/json', ...(auth.token() ? { Authorization: `Bearer ${auth.token()}` } : {}) },
         body: JSON.stringify(payload),
         signal: controller.signal,
       });
@@ -117,7 +116,28 @@
     return 'c-bad';
   }
 
+  /* Visitantes sin cuenta: el servidor no envía el detalle; se muestra una estructura de carga (skeleton). */
+  function renderLockedCategories(data) {
+    const root = $('categories');
+    root.replaceChildren();
+    data.categories.forEach((cat) => {
+      const rows = Array.from({ length: Math.min(cat.itemCount || 3, 4) }, () => el(
+        'div',
+        { class: 'item skeleton-item', 'aria-hidden': 'true' },
+        el('div', { class: 'skeleton skeleton-icon' }),
+        el('div', {}, el('div', { class: 'skeleton skeleton-line w-60' }), el('div', { class: 'skeleton skeleton-line w-90' })),
+      ));
+      root.append(el(
+        'section',
+        { class: 'category is-locked', 'data-issues': '1' },
+        el('div', { class: 'category-head' }, el('h4', {}, cat.name), el('span', { class: 'skeleton skeleton-score', 'aria-hidden': 'true' })),
+        ...rows,
+      ));
+    });
+  }
+
   function renderCategories(data) {
+    if (data.locked) return renderLockedCategories(data);
     const root = $('categories');
     root.replaceChildren();
     data.categories.forEach((cat) => {
@@ -147,7 +167,7 @@
   }
 
   function applyFilter() {
-    const only = $('only-issues').checked;
+    const only = $('only-issues').checked && !(lastResult && lastResult.locked);
     $('categories').classList.toggle('only-issues', only);
     let visible = 0;
     document.querySelectorAll('#categories .category').forEach((c) => {
@@ -188,7 +208,7 @@
     }
   }
 
-  function renderResult(data) {
+  function renderResult(data, { keepScroll = false } = {}) {
     lastResult = data;
     result.className = `lvl-${data.level.key}`;
     $('result-title').textContent = data.host;
@@ -212,6 +232,7 @@
     renderCategories(data);
     $('only-issues').checked = false;
     applyFilter();
+    applyAccess();
 
     result.hidden = false;
     intro.hidden = true;
@@ -222,11 +243,64 @@
     requestAnimationFrame(() => requestAnimationFrame(() => {
       fill.style.strokeDashoffset = String(CIRCUMFERENCE * (1 - (data.score || 0) / 100));
     }));
-    result.scrollIntoView({ behavior: 'smooth', block: 'start' });
+    if (!keepScroll) result.scrollIntoView({ behavior: 'smooth', block: 'start' });
   }
 
+  /* Bloqueos según la sesión: PDF y detalle son solo para usuarios registrados. */
+  function applyAccess() {
+    const locked = !isMember() || Boolean(lastResult && lastResult.locked);
+    const download = $('download');
+    download.disabled = locked;
+    download.classList.toggle('skeleton-btn', locked);
+    $('download-unlock').hidden = !locked;
+    $('detail-lock').hidden = !locked;
+    $('only-issues').disabled = locked;
+    $('categories').classList.toggle('is-locked-wrap', locked);
+  }
+
+  /* Tras iniciar o cerrar sesión: ajusta la cabecera, el formulario y, si hay resultado, lo desbloquea o lo bloquea. */
+  async function onAuthChange() {
+    const role = auth.state.role;
+    $('auth-open').hidden = role !== null;
+    $('auth-logout').hidden = role === null;
+    $('admin-link').hidden = role !== 'admin';
+    $('user-name').hidden = role !== 'user';
+    $('user-name').textContent = role === 'user' ? auth.state.name : '';
+    // Con cuenta de usuario, nombre, correo y consentimiento salen de la cuenta.
+    const fromAccount = role === 'user';
+    document.querySelector('.audit-form .fields').hidden = fromAccount;
+    document.querySelector('.audit-form .consent').hidden = fromAccount;
+    $('session-note').hidden = !fromAccount;
+    $('session-note').textContent = fromAccount ? `Sesión iniciada como ${auth.state.name}. Tus datos de contacto se toman de tu cuenta.` : '';
+
+    if (lastResult && !result.hidden) {
+      if (isMember() && lastResult.locked) {
+        try {
+          const res = await fetch('/api/audit/report', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${auth.token()}` },
+            body: JSON.stringify({ url: lastUrl }),
+          });
+          if (res.ok) { renderResult(await res.json(), { keepScroll: true }); return; }
+        } catch (e) { /* queda bloqueado: vuelve a auditar para ver el detalle */ }
+        showError('Ya iniciaste sesión. Vuelve a auditar la página para ver el detalle.');
+      } else if (!isMember() && !lastResult.locked) {
+        // Cerró sesión: el detalle ya cargado deja de mostrarse.
+        lastResult = { ...lastResult, locked: true, categories: lastResult.categories.map((c) => ({ key: c.key, name: c.name, locked: true, itemCount: c.items ? c.items.length : 3 })) };
+        renderCategories(lastResult);
+      }
+    }
+    applyAccess();
+  }
+
+  $('auth-open').addEventListener('click', () => auth.open('login'));
+  $('auth-logout').addEventListener('click', () => auth.logout());
+  $('download-unlock').addEventListener('click', () => auth.open('register'));
+  $('lock-register').addEventListener('click', () => auth.open('register'));
+  $('lock-login').addEventListener('click', () => auth.open('login'));
+
   function downloadReport() {
-    if (!lastResult || !window.Report) return;
+    if (!lastResult || lastResult.locked || !isMember() || !window.Report) return;
     try {
       const bytes = window.Report.buildPdf(lastResult);
       const url = URL.createObjectURL(new Blob([bytes], { type: 'application/pdf' }));
@@ -250,12 +324,13 @@
     showError('');
     [input, nameInput, emailInput, consentInput].forEach((c) => c.removeAttribute('aria-invalid'));
 
-    // Validación en el mismo orden en que se muestran los campos.
+    // Validación en el mismo orden en que se muestran los campos. Con cuenta de usuario el servidor usa los datos de la cuenta.
+    const fromAccount = auth.state.role === 'user';
     const problems = [
       [!value, input, 'Escribe la dirección de la página que quieres revisar.'],
-      [name.length < 2, nameInput, 'Escribe tu nombre (mínimo 2 caracteres).'],
-      [!EMAIL.test(email), emailInput, 'Escribe un correo electrónico válido.'],
-      [!consentInput.checked, consentInput, 'Para continuar debes aceptar el uso de tu nombre y correo según la política de privacidad.'],
+      [!fromAccount && name.length < 2, nameInput, 'Escribe tu nombre (mínimo 2 caracteres).'],
+      [!fromAccount && !EMAIL.test(email), emailInput, 'Escribe un correo electrónico válido.'],
+      [!fromAccount && !consentInput.checked, consentInput, 'Para continuar debes aceptar el uso de tu nombre y correo según la política de privacidad.'],
     ];
     const first = problems.find(([invalid]) => invalid);
     if (first) {
@@ -268,7 +343,8 @@
     result.hidden = true;
     setLoading(true);
     try {
-      const data = await audit({ url: value, name, email, consent: true });
+      lastUrl = value;
+      const data = await audit(fromAccount ? { url: value } : { url: value, name, email, consent: true });
       setLoading(false);
       renderResult(data);
     } catch (err) {
@@ -278,6 +354,7 @@
     }
   });
 
+  auth.onChange(onAuthChange);
   $('download').addEventListener('click', downloadReport);
   $('only-issues').addEventListener('change', applyFilter);
   $('again').addEventListener('click', () => {

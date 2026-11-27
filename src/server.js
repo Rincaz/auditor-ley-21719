@@ -10,16 +10,25 @@ const config = require('./config');
 const log = require('./logger');
 const { AuditError } = require('./errors');
 const crypto = require('node:crypto');
-const { runAudit, getRegistry } = require('./audit');
+const { runAudit, getRegistry, latestResult } = require('./audit');
 const { validateRequester } = require('./requester');
 const { Consultations } = require('./consultas');
 const render = require('./render');
 const admin = require('./admin');
 const { normalizeInput } = require('./net');
 const { Registry } = require('./registry');
+const { Users } = require('./users');
+const { Accounts, lockResult } = require('./accounts');
 
 const sessions = new admin.Sessions();
 const loginThrottle = new admin.LoginThrottle();
+
+let users = null;
+function getUsers() {
+  if (!users) users = new Users(path.join(config.dataDir, 'users.json'));
+  return users;
+}
+const accounts = new Accounts({ getUsers, adminSessions: sessions, throttle: loginThrottle });
 
 let consultations = null;
 function getConsultations() {
@@ -192,14 +201,17 @@ async function handleAudit(req, res) {
   running += 1;
   try {
     const body = await readJsonBody(req);
-    const requester = validateRequester(body); // antes de cualquier trabajo pesado
+    const auth = accounts.authFor(req);
+    // Con cuenta verificada los datos de contacto salen de la cuenta (el consentimiento se dio al registrarse).
+    const requester = validateRequester(auth && auth.user ? { name: auth.user.name, email: auth.user.email, consent: true } : body); // antes de cualquier trabajo pesado
     const result = await runAudit(body.url);
     // 'site' es la clave del registro: permite al administrador unir sitios y consultas aunque haya redirecciones.
     const site = Registry.keyFor(normalizeInput(body.url).url);
     const consultations = getConsultations();
     consultations.add({ ...requester, host: result.host, site });
     await consultations.persist();
-    return sendJson(res, 200, result);
+    // Sin cuenta solo se entrega el puntaje: el detalle y el informe son para usuarios registrados.
+    return sendJson(res, 200, auth ? result : lockResult(result));
   } catch (err) {
     if (err instanceof AuditError) {
       // Por privacidad no se registra la IP de quien consulta.
@@ -210,6 +222,20 @@ async function handleAudit(req, res) {
     return sendJson(res, 500, { error: 'Ocurrió un problema inesperado al hacer la revisión. Inténtalo nuevamente.' });
   } finally {
     running -= 1;
+  }
+}
+
+/** Último resultado completo de un sitio ya auditado: lo piden los usuarios registrados tras iniciar sesión. */
+async function handleReport(req, res) {
+  if (req.method !== 'POST') return sendJson(res, 405, { error: 'Método no permitido.' });
+  if (!accounts.authFor(req)) return sendJson(res, 401, { error: 'Inicia sesión para ver el detalle del informe.' });
+  if (rateLimited(`report:${clientIp(req)}`)) return sendJson(res, 429, { error: 'Demasiadas solicitudes.' });
+  try {
+    const body = await readJsonBody(req);
+    const full = latestResult(body.url);
+    return full ? sendJson(res, 200, full) : sendJson(res, 404, { error: 'Ese sitio no tiene una revisión reciente. Vuelve a auditarlo.' });
+  } catch (err) {
+    return sendJson(res, err.status || 400, { error: err.message });
   }
 }
 
@@ -291,7 +317,9 @@ async function handleAdmin(req, res, pathname) {
       const consultations = getConsultations();
       const removed = consultations.deleteByEmail(email);
       await consultations.persist();
-      return sendJson(res, 200, { email, removed });
+      const accountRemoved = getUsers().deleteByEmail(email); // derecho de supresión: también la cuenta
+      if (accountRemoved) await getUsers().persist();
+      return sendJson(res, 200, { email, removed, accountRemoved });
     }
     return sendJson(res, 404, { error: 'No encontrado.' });
   } catch (err) {
@@ -303,6 +331,10 @@ const server = http.createServer((req, res) => {
   const { pathname } = new URL(req.url, 'http://localhost');
 
   if (pathname.startsWith('/api/admin/')) return handleAdmin(req, res, pathname);
+  if (pathname.startsWith('/api/auth/')) {
+    return accounts.handle(req, res, pathname, { sendJson, readJsonBody, clientIp, rateLimited });
+  }
+  if (pathname === '/api/audit/report') return handleReport(req, res);
   if (pathname === '/api/audit') {
     if (req.method !== 'POST') {
       res.setHeader('Allow', 'POST');
@@ -310,7 +342,7 @@ const server = http.createServer((req, res) => {
     }
     return handleAudit(req, res);
   }
-  if (pathname === '/api/health') return sendJson(res, 200, { ok: true });
+  if (pathname === '/api/health') return sendJson(res, 200, { ok: true, render: { mode: config.renderMode, state: render.renderState() } });
   if (req.method === 'GET' || req.method === 'HEAD') return serveStatic(req, res);
 
   res.setHeader('Allow', 'GET, HEAD, POST');
@@ -330,7 +362,8 @@ if (require.main === module) {
   if (!config.operator.name || !config.operator.rut) {
     log.warn('operator_identity_missing', { hint: 'Define OPERATOR_NAME y OPERATOR_RUT: la política de privacidad debe identificar al responsable.' });
   }
-  log.info('render_mode', { available: render.available() });
+  log.info('render_mode', { mode: config.renderMode, available: render.available() });
+  render.keepAlive(); // instala Playwright/Chromium si faltan y mantiene el navegador activo
 
   // Retención: elimina del registro los sitios sin actividad dentro del plazo definido.
   const registry = getRegistry();
@@ -338,12 +371,14 @@ if (require.main === module) {
   setInterval(() => {
     const removed = registry.purge();
     const removedConsultas = consultas.purge();
-    if (removed || removedConsultas) log.info('retention_purge', { sites: removed, consultas: removedConsultas });
+    const removedUsers = getUsers().purgeUnverified() + getUsers().purgeInactive(config.retentionDays * 24 * 3600 * 1000);
+    if (removedUsers) getUsers().persist().catch((e) => log.error('users_persist_failed', { message: e.message }));
+    if (removed || removedConsultas || removedUsers) log.info('retention_purge', { sites: removed, consultas: removedConsultas, users: removedUsers });
   }, 6 * 3600 * 1000).unref();
 
   const shutdown = (signal) => {
     log.info('server_stopping', { signal });
-    render.closeBrowser().finally(() => Promise.all([registry.queue, consultas.queue]).finally(() => server.close(() => process.exit(0))));
+    render.closeBrowser().finally(() => Promise.all([registry.queue, consultas.queue, getUsers().queue]).finally(() => server.close(() => process.exit(0))));
     setTimeout(() => process.exit(1), 10000).unref();
   };
   process.on('SIGTERM', () => shutdown('SIGTERM'));

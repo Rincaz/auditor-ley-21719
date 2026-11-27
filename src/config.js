@@ -33,9 +33,14 @@ module.exports = {
   cooldownHours: num(process.env.AUDIT_COOLDOWN_HOURS, 5),
   retentionDays: int(process.env.REGISTRY_RETENTION_DAYS, 730),
 
-  // Renderizado con navegador real para sitios que cargan con JavaScript ('auto' | 'off').
-  renderMode: process.env.RENDER_JS === 'off' ? 'off' : 'auto',
+  // Auditoría de JavaScript con navegador real (Playwright):
+  //   'always' (por defecto): toda revisión carga la página en Chromium y analiza el DOM ya ejecutado.
+  //   'auto'  : solo cuando el sitio se arma con JavaScript o bloquea clientes simples.
+  //   'off'   : nunca.
+  renderMode: ['off', 'auto'].includes(process.env.RENDER_JS) ? process.env.RENDER_JS : 'always',
   renderNoSandbox: process.env.RENDER_NO_SANDBOX === '1',
+  // Al arrancar, instala Playwright y Chromium si faltan (RENDER_AUTOINSTALL=0 lo desactiva).
+  renderAutoInstall: process.env.RENDER_AUTOINSTALL !== '0',
 
   // Contacto para asesoría cuando se detectan hallazgos
   contact: {

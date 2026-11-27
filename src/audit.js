@@ -138,13 +138,15 @@ async function analyze(input) {
   }
 
   let signals = extractSignals(html, finalUrl.href);
-  if (signals.spa && !rendered) {
+  // 'always': toda página se revisa también con el JavaScript ya ejecutado; 'auto': solo si parece una SPA.
+  const looksSpa = signals.spa;
+  if (!rendered && (config.renderMode === 'always' || looksSpa)) {
     const page = await render.renderPage(finalUrl);
     if (page && page.status < 400) {
       html = page.html;
       signals = extractSignals(html, finalUrl.href);
       rendered = true;
-      renderReason = 'spa';
+      renderReason = looksSpa ? 'spa' : 'always';
     }
   }
 
@@ -169,11 +171,13 @@ async function analyze(input) {
   const notes = [];
   if (rendered) {
     notes.push(
-      renderReason === 'blocked'
-        ? 'El sitio bloquea las revisiones automáticas simples, por lo que lo revisamos con un navegador real.'
-        : 'Esta página carga su contenido con JavaScript, por lo que la revisamos con un navegador real.',
+      {
+        blocked: 'El sitio bloquea las revisiones automáticas simples, por lo que lo revisamos con un navegador real.',
+        spa: 'Esta página carga su contenido con JavaScript, por lo que la revisamos con un navegador real.',
+        always: 'Revisamos la página con un navegador real, incluido el contenido que se carga con JavaScript.',
+      }[renderReason],
     );
-  } else if (signals.spa) {
+  } else if (signals.spa) { // sin navegador disponible: el resultado puede quedar incompleto
     notes.push('Esta página carga gran parte de su contenido con JavaScript. La revisión lee el contenido inicial del sitio, por lo que algunos resultados podrían estar incompletos.');
   }
   if (home.truncated) notes.push('La página es muy extensa: se revisó solo la primera parte.');
@@ -244,4 +248,11 @@ async function runAudit(input, { registry = getRegistry() } = {}) {
   }
 }
 
-module.exports = { runAudit, getRegistry, contactFor, present, LAW };
+/** Último resultado guardado de un sitio, o null si no hay (no visita el sitio ni suma revisiones). */
+function latestResult(input, { registry = getRegistry() } = {}) {
+  const { url } = normalizeInput(input);
+  const record = registry.get(Registry.keyFor(url));
+  return record && record.lastResult ? present(record.lastResult, record, true, registry) : null;
+}
+
+module.exports = { runAudit, getRegistry, latestResult, contactFor, present, LAW };
