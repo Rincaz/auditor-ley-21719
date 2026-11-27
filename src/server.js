@@ -196,7 +196,9 @@ async function handleAudit(req, res) {
     const result = await runAudit(body.url);
     // 'site' es la clave del registro: permite al administrador unir sitios y consultas aunque haya redirecciones.
     const site = Registry.keyFor(normalizeInput(body.url).url);
-    getConsultations().add({ ...requester, host: result.host, site });
+    const consultations = getConsultations();
+    consultations.add({ ...requester, host: result.host, site });
+    await consultations.persist();
     return sendJson(res, 200, result);
   } catch (err) {
     if (err instanceof AuditError) {
@@ -285,7 +287,12 @@ async function handleAdmin(req, res, pathname) {
     const { email } = await readJsonBody(req);
     if (typeof email !== 'string' || !email.includes('@')) return sendJson(res, 400, { error: 'Indica un correo válido.' });
     if (pathname === '/api/admin/consultas/export') return sendJson(res, 200, { email, records: getConsultations().find(email) });
-    if (pathname === '/api/admin/consultas/delete') return sendJson(res, 200, { email, removed: getConsultations().deleteByEmail(email) });
+    if (pathname === '/api/admin/consultas/delete') {
+      const consultations = getConsultations();
+      const removed = consultations.deleteByEmail(email);
+      await consultations.persist();
+      return sendJson(res, 200, { email, removed });
+    }
     return sendJson(res, 404, { error: 'No encontrado.' });
   } catch (err) {
     return sendJson(res, err.status || 400, { error: err.message });

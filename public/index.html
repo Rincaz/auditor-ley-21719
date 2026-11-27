@@ -11,40 +11,50 @@
   <header class="hero">
     <div class="wrap">
       <div class="topbar">
-        <span class="brand">Auditor Ley 21.719</span>
+        <span class="brand">
+          <svg class="mark" viewBox="0 0 24 24" aria-hidden="true"><circle class="mark-track" cx="12" cy="12" r="9"></circle><circle class="mark-arc" cx="12" cy="12" r="9"></circle></svg>
+          Auditor Ley 21.719
+        </span>
         <a id="admin-link" class="nav-link" href="/admin">Iniciar sesión</a>
       </div>
-      <p class="eyebrow">Ley N° 21.719 · Protección de datos personales</p>
-      <h1>¿Qué tan preparada está una página web para la nueva ley de datos?</h1>
-      <p class="lead">Escribe la dirección de un sitio y obtén en segundos un porcentaje de cumplimiento y un informe fácil de entender.</p>
 
-      <form id="audit-form" class="audit-form" novalidate>
-        <div class="search">
-          <label for="url" class="sr-only">Dirección de la página web a revisar</label>
-          <input id="url" name="url" type="text" inputmode="url" autocomplete="off" autocapitalize="off"
-                 spellcheck="false" placeholder="ejemplo.cl  o  https://www.ejemplo.cl" maxlength="2048" required>
-          <button id="submit" type="submit">Auditar</button>
+      <div class="hero-grid">
+        <div class="hero-copy">
+          <h1>¿Qué tan preparada está una página web para la nueva ley de datos?</h1>
+          <p class="lead">Escribe la dirección de un sitio y obtén en segundos un porcentaje de cumplimiento de la Ley N° 21.719 y un informe fácil de entender.</p>
         </div>
 
-        <div class="fields">
-          <div class="field">
-            <label for="name">Tu nombre</label>
-            <input id="name" name="name" type="text" autocomplete="name" maxlength="100" placeholder="Nombre y apellido" required>
-          </div>
-          <div class="field">
-            <label for="email">Tu correo electrónico</label>
-            <input id="email" name="email" type="email" autocomplete="email" maxlength="254" placeholder="nombre@correo.cl" required>
-          </div>
-        </div>
+        <div class="hero-form">
+          <form id="audit-form" class="audit-form" novalidate>
+            <div class="search field">
+              <label for="url">Dirección de la página web a revisar</label>
+              <input id="url" name="url" type="text" inputmode="url" autocomplete="off" autocapitalize="off"
+                     spellcheck="false" placeholder="ejemplo.cl  o  https://www.ejemplo.cl" maxlength="2048" required>
+            </div>
 
-        <label class="consent" for="consent">
-          <input id="consent" name="consent" type="checkbox" required>
-          <span>Acepto que usen mi nombre y correo para registrar esta consulta y responderme, según la
-            <a href="/privacidad">política de privacidad</a>. No se solicita RUT ni dirección.</span>
-        </label>
-      </form>
-      <p id="form-error" class="form-error" role="alert" hidden></p>
-      <p class="form-note">Al auditar una página también registramos su dirección y el resultado.</p>
+            <div class="fields">
+              <div class="field">
+                <label for="name">Tu nombre</label>
+                <input id="name" name="name" type="text" autocomplete="name" maxlength="100" placeholder="Nombre y apellido" required>
+              </div>
+              <div class="field">
+                <label for="email">Tu correo electrónico</label>
+                <input id="email" name="email" type="email" autocomplete="email" maxlength="254" placeholder="nombre@correo.cl" required>
+              </div>
+            </div>
+
+            <label class="consent" for="consent">
+              <input id="consent" name="consent" type="checkbox" required>
+              <span>Acepto que usen mi nombre y correo para registrar esta consulta y responderme, según la
+                <a href="/privacidad">política de privacidad</a>. No se solicita RUT ni dirección.</span>
+            </label>
+
+            <p id="form-error" class="form-error" role="alert" hidden></p>
+            <button id="submit" type="submit">Auditar</button>
+          </form>
+          <p class="form-note">Al auditar una página también registramos su dirección y el resultado.</p>
+        </div>
+      </div>
     </div>
   </header>
 

@@ -2,81 +2,89 @@
 
 const fs = require('node:fs');
 const path = require('node:path');
-const log = require('./logger');
-const secure = require('./secure');
+const { loadKey, open, seal } = require('./secure');
 
-/**
- * Registro de consultas: quién (nombre y correo) pidió revisar qué sitio y cuándo.
- * Son datos personales: se guardan con permisos restringidos, se eliminan al vencer el plazo de
- * conservación y pueden exportarse o suprimirse por correo (derechos de acceso y supresión).
- */
 class Consultations {
-  constructor(file, { retentionMs, key = secure.loadKey() }) {
+  constructor(file, { retentionMs = 30 * 24 * 60 * 60 * 1000, key = loadKey() } = {}) {
     this.file = file;
+    this.retentionMs = Number(retentionMs) || 0;
     this.key = key;
-    this.label = path.basename(file);
-    this.retentionMs = retentionMs;
     this.records = [];
     this.queue = Promise.resolve();
     this.load();
   }
 
   load() {
-    try {
-      const { text, migrated } = secure.open(this.file, this.key, this.label);
-      const raw = JSON.parse(text);
-      this.records = Array.isArray(raw.records) ? raw.records : [];
-      if (migrated) this.persist(); // estaba en texto plano: se reescribe cifrado
-    } catch (err) {
-      if (err.code !== 'ENOENT') {
-        log.error('consultas_load_failed', { message: err.message });
-        throw err; // no seguir ni sobrescribir un archivo que no se pudo leer
-      }
+    fs.mkdirSync(path.dirname(this.file), { recursive: true, mode: 0o700 });
+    if (!fs.existsSync(this.file)) {
+      this.records = [];
+      return;
     }
-    this.purge();
+
+    const { text, migrated } = open(this.file, this.key, path.basename(this.file));
+    const parsed = JSON.parse(text || '{}');
+    this.records = Array.isArray(parsed.records) ? parsed.records : [];
+    if (migrated) this.persistSync();
   }
 
-  add({ name, email, host, site }, now = new Date()) {
-    this.records.push({ at: now.toISOString(), host, site, name, email });
-    this.persist();
+  persistSync() {
+    const payload = JSON.stringify({ records: this.records }, null, 2);
+    const wrapped = seal(payload, this.key, path.basename(this.file));
+    fs.mkdirSync(path.dirname(this.file), { recursive: true, mode: 0o700 });
+    fs.writeFileSync(this.file, wrapped, { mode: 0o600, flag: 'w' });
+    try { fs.chmodSync(this.file, 0o600); } catch {}
+  }
+
+  async persist() {
+    this.queue = this.queue.then(() => {
+      this.persistSync();
+    });
+    await this.queue;
+  }
+
+  add(entry, at = new Date()) {
+    const name = String(entry && entry.name ? entry.name : '').trim();
+    const email = String(entry && entry.email ? entry.email : '').trim().toLowerCase();
+    const host = String(entry && entry.host ? entry.host : '').trim();
+    const site = entry && entry.site ? String(entry.site) : host.replace(/^www\./i, '');
+    if (!name || !email || !host) return null;
+
+    const rec = {
+      name,
+      email,
+      host,
+      site,
+      at: new Date(at).toISOString(),
+    };
+    this.records.push(rec);
+    try { this.persistSync(); } catch {}
+    return rec;
   }
 
   all() {
-    return this.records.slice();
+    return [...this.records];
   }
 
   find(email) {
-    const key = String(email).trim().toLowerCase();
-    return this.records.filter((r) => r.email === key);
+    const target = String(email || '').trim().toLowerCase();
+    return this.records.filter((r) => String(r.email || '').toLowerCase() === target);
   }
 
   deleteByEmail(email) {
-    const key = String(email).trim().toLowerCase();
+    const target = String(email || '').trim().toLowerCase();
     const before = this.records.length;
-    this.records = this.records.filter((r) => r.email !== key);
-    const removed = before - this.records.length;
-    if (removed) this.persist();
-    return removed;
+    this.records = this.records.filter((r) => String(r.email || '').toLowerCase() !== target);
+    try { this.persistSync(); } catch {}
+    return before - this.records.length;
   }
 
   purge(now = Date.now()) {
     const before = this.records.length;
-    this.records = this.records.filter((r) => now - Date.parse(r.at) <= this.retentionMs);
-    const removed = before - this.records.length;
-    if (removed) this.persist();
-    return removed;
-  }
-
-  persist() {
-    this.queue = this.queue.then(() => this.write()).catch((err) => log.error('consultas_write_failed', { message: err.message }));
-    return this.queue;
-  }
-
-  async write() {
-    const tmp = `${this.file}.tmp`;
-    await fs.promises.mkdir(path.dirname(this.file), { recursive: true });
-    await fs.promises.writeFile(tmp, secure.seal(JSON.stringify({ version: 1, records: this.records }), this.key, this.label), { mode: 0o600 });
-    await fs.promises.rename(tmp, this.file);
+    this.records = this.records.filter((record) => {
+      const at = Date.parse(record.at || 0);
+      return !Number.isFinite(at) || this.retentionMs <= 0 || now - at < this.retentionMs;
+    });
+    return before - this.records.length;
   }
 }
 
