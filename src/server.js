@@ -259,12 +259,16 @@ async function handleEmailReport(req, res) {
     if (!full) return sendJson(res, 404, { error: 'Ese sitio no tiene una revisión reciente. Vuelve a auditarlo.' });
     const pdf = Buffer.from(Report.buildPdf(full));
     emailSends.set(auth.user.id, [...recent, now]);
-    await sendMail({
+    const sent = await sendMail({
       to: auth.user.email,
       subject: `Informe Ley 21.719: ${full.host}`,
       text: `Hola ${auth.user.name},\n\nAdjuntamos el informe de cumplimiento de la Ley 21.719 de ${full.host}${full.score == null ? '' : ` (${full.score}%)`}.\n\nEs una revisión automática de referencia y no reemplaza una asesoría legal.\n`,
       attachments: [{ filename: Report.fileName(full), type: 'application/pdf', content: pdf }],
     });
+    if (sent.simulated) {
+      emailSends.set(auth.user.id, recent);
+      return sendJson(res, 200, { ok: true, simulated: true });
+    }
     log.info('report_emailed', { host: full.host });
     return sendJson(res, 200, { ok: true });
   } catch (err) {
@@ -401,6 +405,7 @@ if (require.main === module) {
   if (!config.operator.name || !config.operator.rut) {
     log.warn('operator_identity_missing', { hint: 'Define OPERATOR_NAME y OPERATOR_RUT: la política de privacidad debe identificar al responsable.' });
   }
+  log.info('mail_provider', { provider: require('./mailer').providerName() });
   log.info('render_mode', { mode: config.renderMode, available: render.available() });
   render.keepAlive(); // instala Playwright/Chromium si faltan y mantiene el navegador activo
 

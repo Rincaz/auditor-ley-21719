@@ -754,11 +754,11 @@ test('E2E (Playwright): formulario con nombre y correo, validaciones, consentimi
     const txt = spawnSync('pdftotext', [file, '-'], { encoding: 'utf8' });
     if (!txt.error) assert.ok(!/ana\.e2e|Ana Pérez/.test(txt.stdout), 'el informe no debe incluir los datos personales de quien consulta');
 
-    // Enviar por correo (proveedor de desarrollo): visible solo con sesión y confirma el envío
+    // Enviar por correo (sin SMTP configurado): visible solo con sesión y avisa que no se envió
     assert.equal(await page.isVisible('#email-report'), true);
     await page.click('#email-report');
-    await page.waitForFunction(() => /Listo/.test(document.getElementById('email-status').textContent));
-    assert.match(await page.textContent('#email-status'), /te enviamos el informe en PDF a tu correo registrado/);
+    await page.waitForFunction(() => /configurado/.test(document.getElementById('email-status').textContent));
+    assert.match(await page.textContent('#email-status'), /no tiene el correo configurado/, 'sin SMTP el aviso es honesto: no se envió nada');
 
     // La política describe los datos que ahora se piden
     await page.goto(`${srv.base}/privacidad`);
@@ -1247,7 +1247,7 @@ test('informe por correo: solo a la cuenta registrada, con PDF adjunto, límite 
   const srv = await startServer({
     AUDIT_ALLOW_PRIVATE: '1', AUDIT_COOLDOWN_HOURS: '5', AUDIT_RATE_PER_MIN: '1000', RENDER_JS: 'off', SMS_PROVIDER: 'console',
     MAIL_PROVIDER: 'smtp', SMTP_HOST: '127.0.0.1', SMTP_PORT: String(smtp.address().port), SMTP_SECURITY: 'none',
-    SMTP_USER: 'auditor@correo.cl', SMTP_PASS: 'clave-de-aplicacion', SMTP_FROM: 'Auditor <auditor@correo.cl>',
+    SMTP_USER: 'auditor@correo.cl', SMTP_PASS: 'clave de aplicacion', SMTP_FROM: 'Auditor <auditor@correo.cl>',
     DATA_DIR: dataDir, ADMIN_USER: 'jefe', ADMIN_PASSWORD_HASH: hashPassword('contraseña-segura-1'),
   });
   const api = async (route, body, token) => {
@@ -1278,6 +1278,7 @@ test('informe por correo: solo a la cuenta registrada, con PDF adjunto, límite 
     assert.ok(mail.cmds.some((c) => c === 'RCPT TO:<ana.mail@correo.cl>'));
     assert.ok(!mail.cmds.some((c) => /mal\.cl/.test(c)));
     assert.ok(mail.cmds.includes('MAIL FROM:<auditor@correo.cl>'));
+    assert.ok(mail.cmds.includes(`AUTH PLAIN ${Buffer.from('\0auditor@correo.cl\0clavedeaplicacion').toString('base64')}`), 'los espacios de la contraseña de aplicación se ignoran');
     assert.ok(!/otro@mal\.cl/.test(mail.data));
     const b64 = mail.data.split(/filename="[^"]+"\r\n\r\n/)[1].split('\r\n--')[0].replace(/\r\n/g, '');
     assert.equal(Buffer.from(b64, 'base64').subarray(0, 5).toString(), '%PDF-', 'el adjunto es un PDF');

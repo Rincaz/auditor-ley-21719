@@ -123,7 +123,8 @@ async function sendSmtp(message, settings = {}) {
   const host = settings.host || process.env.SMTP_HOST || 'smtp.gmail.com';
   const port = Number(settings.port || process.env.SMTP_PORT || 465);
   const user = settings.user || process.env.SMTP_USER;
-  const pass = settings.pass || process.env.SMTP_PASS;
+  // Google muestra la contraseña de aplicación en grupos separados por espacios: se ignoran
+  const pass = String(settings.pass || process.env.SMTP_PASS || '').replace(/\s+/g, '');
   // 'none' (sin cifrado) solo se acepta hacia localhost, para pruebas.
   let security = settings.security || process.env.SMTP_SECURITY || (port === 465 ? 'tls' : 'starttls');
   if (security === 'none' && !['127.0.0.1', 'localhost'].includes(host)) security = 'starttls';
@@ -165,16 +166,17 @@ async function sendMail(mail, settings = {}) {
   const provider = providerName();
   if (provider === 'memory') {
     outbox.push({ ...mail, from });
-    return;
+    return { simulated: false };
   }
   if (provider === 'console') {
     // Nunca se registran destinatario ni contenido.
-    log.info('mail_dev', { note: 'MAIL_PROVIDER=console: correo simulado (configura SMTP_USER y SMTP_PASS para enviarlo)' });
-    return;
+    log.warn('mail_simulated', { note: 'Correo simulado: faltan SMTP_USER y SMTP_PASS en .env (o MAIL_PROVIDER=console). No se envió nada.' });
+    return { simulated: true };
   }
   const fromAddress = (from.match(/<([^>]+)>/) || [null, from])[1];
   const body = buildMessage({ from, to: mail.to, subject: mail.subject, text: mail.text, attachments: mail.attachments });
   await sendSmtp({ from: fromAddress, to: mail.to, body }, settings);
+  return { simulated: false };
 }
 
 module.exports = { sendMail, sendSmtp, buildMessage, providerName, outbox, MailError, EMAIL };

@@ -319,7 +319,8 @@
         body: JSON.stringify({ url: lastUrl }),
       });
       const data = await res.json().catch(() => ({}));
-      say(res.ok ? 'Listo: te enviamos el informe en PDF a tu correo registrado.' : (data.error || 'No pudimos enviar el correo.'), !res.ok);
+      if (res.ok && data.simulated) say('El servidor aún no tiene el correo configurado, por eso no se envió nada. Descarga el PDF mientras tanto.', true);
+      else say(res.ok ? 'Listo: te enviamos el informe en PDF a tu correo registrado.' : (data.error || 'No pudimos enviar el correo.'), !res.ok);
     } catch (err) {
       say('No pudimos conectar con el servidor. Inténtalo nuevamente.', true);
     } finally {
