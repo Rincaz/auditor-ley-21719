@@ -437,6 +437,16 @@ a { color: var(--accent); text-underline-offset: 3px; }
 @media (prefers-reduced-motion: no-preference) {
   .actions button.skeleton-btn { animation: shimmer 1.6s linear infinite; }
 }
+/* Candado dibujado con CSS (la CSP no permite imágenes en línea): cuerpo + arco */
+.actions button.skeleton-btn::before,
+.actions button.skeleton-btn::after { content: ''; position: absolute; left: 50%; pointer-events: none; }
+.actions button.skeleton-btn::after {
+  top: 50%; width: 20px; height: 15px; margin: -2px 0 0 -10px; border-radius: 3px; background: var(--muted, #8b93b5);
+}
+.actions button.skeleton-btn::before {
+  top: 50%; width: 12px; height: 11px; margin: -13px 0 0 -6px; box-sizing: border-box;
+  border: 3px solid var(--muted, #8b93b5); border-bottom: 0; border-radius: 7px 7px 0 0;
+}
 .lock-link {
   align-self: center; padding: 0; border: 0; background: none; color: var(--accent); font: inherit; font-weight: 600;
   text-decoration: underline; text-underline-offset: 4px; cursor: pointer;
