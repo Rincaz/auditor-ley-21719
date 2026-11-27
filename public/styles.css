@@ -519,3 +519,6 @@ a { color: var(--accent); text-underline-offset: 3px; }
 .auth-links { display: flex; flex-wrap: wrap; gap: 12px; }
 .auth-links .btn-ghost:disabled { opacity: .55; cursor: not-allowed; }
 .auth-dialog :focus-visible { outline: 3px solid var(--accent); outline-offset: 2px; }
+
+.email-status { margin: 0 0 12px; color: var(--muted); font-weight: 600; }
+.email-status.is-error { color: var(--fail); }

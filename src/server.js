@@ -1,5 +1,8 @@
 'use strict';
 
+const Report = require('../public/report.js');
+const { sendMail, MailError } = require('./mailer');
+
 require('./env').loadEnv();
 
 const http = require('node:http');
@@ -239,6 +242,41 @@ async function handleReport(req, res) {
   }
 }
 
+/** Envía el informe en PDF al correo de la cuenta (nunca a otra dirección). */
+const emailSends = new Map(); // userId -> marcas de tiempo de los envíos de la última hora
+async function handleEmailReport(req, res) {
+  if (req.method !== 'POST') return sendJson(res, 405, { error: 'Método no permitido.' });
+  const auth = accounts.authFor(req);
+  if (!auth) return sendJson(res, 401, { error: 'Inicia sesión para recibir el informe por correo.' });
+  if (auth.role !== 'user') return sendJson(res, 403, { error: 'Esta función es para cuentas de usuario con correo registrado.' });
+  const now = Date.now();
+  const recent = (emailSends.get(auth.user.id) || []).filter((t) => now - t < 3600000);
+  if (recent.length && now - recent[recent.length - 1] < 30000) return sendJson(res, 429, { error: 'Espera unos segundos antes de pedir otro envío.' });
+  if (recent.length >= 5) return sendJson(res, 429, { error: 'Llegaste al máximo de 5 envíos por hora. Inténtalo más tarde.' });
+  try {
+    const body = await readJsonBody(req);
+    const full = latestResult(body.url);
+    if (!full) return sendJson(res, 404, { error: 'Ese sitio no tiene una revisión reciente. Vuelve a auditarlo.' });
+    const pdf = Buffer.from(Report.buildPdf(full));
+    emailSends.set(auth.user.id, [...recent, now]);
+    await sendMail({
+      to: auth.user.email,
+      subject: `Informe Ley 21.719: ${full.host}`,
+      text: `Hola ${auth.user.name},\n\nAdjuntamos el informe de cumplimiento de la Ley 21.719 de ${full.host}${full.score == null ? '' : ` (${full.score}%)`}.\n\nEs una revisión automática de referencia y no reemplaza una asesoría legal.\n`,
+      attachments: [{ filename: Report.fileName(full), type: 'application/pdf', content: pdf }],
+    });
+    log.info('report_emailed', { host: full.host });
+    return sendJson(res, 200, { ok: true });
+  } catch (err) {
+    if (err instanceof MailError) {
+      emailSends.set(auth.user.id, recent); // un fallo no gasta el cupo
+      log.error('report_email_failed', { message: err.message });
+      return sendJson(res, 502, { error: 'No pudimos enviar el correo en este momento. Inténtalo más tarde o descarga el PDF.' });
+    }
+    return sendJson(res, err.status || 400, { error: err.message });
+  }
+}
+
 /* -------- administración: inicio de sesión, panel de sitios y derechos de acceso/supresión -------- */
 
 const bearer = (req) => String(req.headers.authorization || '').replace(/^Bearer /, '');
@@ -335,6 +373,7 @@ const server = http.createServer((req, res) => {
     return accounts.handle(req, res, pathname, { sendJson, readJsonBody, clientIp, rateLimited });
   }
   if (pathname === '/api/audit/report') return handleReport(req, res);
+  if (pathname === '/api/audit/email') return handleEmailReport(req, res);
   if (pathname === '/api/audit') {
     if (req.method !== 'POST') {
       res.setHeader('Allow', 'POST');

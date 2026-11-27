@@ -210,6 +210,7 @@
 
   function renderResult(data, { keepScroll = false } = {}) {
     lastResult = data;
+    $('email-status').hidden = true;
     result.className = `lvl-${data.level.key}`;
     $('result-title').textContent = data.host;
     $('level').textContent = data.level.label;
@@ -252,6 +253,8 @@
     const download = $('download');
     download.disabled = locked;
     download.classList.toggle('skeleton-btn', locked);
+    // Enviar por correo: solo cuentas de usuario (el correo registrado es el destino)
+    $('email-report').hidden = locked || auth.state.role !== 'user';
     const wrap = $('download-wrap');
     wrap.classList.toggle('is-locked', locked);
     if (locked) wrap.setAttribute('data-tip', 'Crea una cuenta para descargarlo'); else wrap.removeAttribute('data-tip');
@@ -301,6 +304,28 @@
   $('download-wrap').addEventListener('click', () => { if ($('download-wrap').classList.contains('is-locked')) auth.open('register'); });
   $('lock-register').addEventListener('click', () => auth.open('register'));
   $('lock-login').addEventListener('click', () => auth.open('login'));
+
+  async function emailReport() {
+    if (!lastResult || lastResult.locked || auth.state.role !== 'user') return;
+    const btn = $('email-report');
+    const status = $('email-status');
+    const say = (msg, isError) => { status.textContent = msg; status.hidden = !msg; status.classList.toggle('is-error', Boolean(isError)); };
+    btn.disabled = true;
+    say('Enviando el informe a tu correo…');
+    try {
+      const res = await fetch('/api/audit/email', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${auth.token()}` },
+        body: JSON.stringify({ url: lastUrl }),
+      });
+      const data = await res.json().catch(() => ({}));
+      say(res.ok ? 'Listo: te enviamos el informe en PDF a tu correo registrado.' : (data.error || 'No pudimos enviar el correo.'), !res.ok);
+    } catch (err) {
+      say('No pudimos conectar con el servidor. Inténtalo nuevamente.', true);
+    } finally {
+      btn.disabled = false;
+    }
+  }
 
   function downloadReport() {
     if (!lastResult || lastResult.locked || !isMember() || !window.Report) return;
@@ -359,6 +384,7 @@
 
   auth.onChange(onAuthChange);
   $('download').addEventListener('click', downloadReport);
+  $('email-report').addEventListener('click', emailReport);
   $('only-issues').addEventListener('change', applyFilter);
   $('again').addEventListener('click', () => {
     result.hidden = true;

@@ -27,7 +27,7 @@ OPERATOR_NAME="Razón Social SpA" OPERATOR_RUT="76.123.456-7" \
 OPERATOR_ADDRESS="Calle 123, Santiago" OPERATOR_EMAIL="privacidad@tudominio.cl" \
 node src/server.js              # http://localhost:3000
 
-node test/run.js                # 41 pruebas (incluye prueba E2E con Playwright)
+node test/run.js                # 43 pruebas (incluye prueba E2E con Playwright)
 # Con Playwright global: NODE_PATH=$(npm root -g) node test/run.js
 ```
 
@@ -94,6 +94,12 @@ curl -X POST localhost:3000/api/admin/consultas/delete -H "Authorization: Bearer
 - `data/users.json` va cifrado (AES-256-GCM); contraseñas con scrypt y códigos con hash salado. Límites de envío: 6/h por IP y 4/h por teléfono.
 - Sin credenciales de Twilio, el código se imprime en la consola del servidor (solo desarrollo).
 
+## Informe por correo
+
+Los usuarios registrados ven el botón **Enviar informe por correo**: el PDF se genera en el servidor y se envía **solo al correo de la cuenta** (nunca a otra dirección). Máximo 5 envíos por hora y 30 s de espera entre envíos.
+
+Con Gmail: activa la verificación en dos pasos, crea una *contraseña de aplicación* y completa `SMTP_USER` (tu Gmail) y `SMTP_PASS` en `.env`. Sin esos datos el envío se simula en desarrollo. El cliente SMTP es propio (sin dependencias) y usa TLS; ni el destinatario ni el contenido se guardan en los logs.
+
 ## Auditoría de JavaScript siempre activa
 
 Con `RENDER_JS=always` cada revisión se renderiza con Chromium. Al iniciar, el servidor ejecuta internamente `npm install playwright` y `npx playwright install chromium` si faltan, y vigila el navegador cada 60 s para relanzarlo si se cae. Estado en `/api/health`.
@@ -146,7 +152,7 @@ src/net.js        Cliente HTTP con protección SSRF (IP validada al conectar y e
 src/render.js     Navegador real opcional, con validación de cada petición
 src/html.js       Lector de HTML liviano
 public/           Interfaz, política de privacidad y generador de PDF
-test/run.js       41 pruebas: puntajes, registro, espera, contacto, TLS, navegador, SSRF, PDF, autoauditoría, formulario y E2E con Playwright
+test/run.js       43 pruebas: puntajes, registro, espera, contacto, TLS, navegador, SSRF, PDF, autoauditoría, formulario y E2E con Playwright
 ```
 
 ## Cómo se calcula el porcentaje

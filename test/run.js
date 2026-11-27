@@ -717,6 +717,7 @@ test('E2E (Playwright): formulario con nombre y correo, validaciones, consentimi
     assert.ok(anon.categories.every((c) => c.locked && c.items === undefined), 'la API no entrega el detalle a visitantes');
 
     // Registro con verificación por SMS desde la interfaz
+    assert.equal(await page.isVisible('#email-report'), false, 'el envío por correo no se ofrece a visitantes');
     // Sugerencia al pasar el mouse sobre el botón bloqueado
     await page.hover('#download-wrap');
     assert.equal(await page.getAttribute('#download-wrap', 'data-tip'), 'Crea una cuenta para descargarlo');
@@ -752,6 +753,12 @@ test('E2E (Playwright): formulario con nombre y correo, validaciones, consentimi
     assert.equal(fs.readFileSync(file).subarray(0, 5).toString(), '%PDF-');
     const txt = spawnSync('pdftotext', [file, '-'], { encoding: 'utf8' });
     if (!txt.error) assert.ok(!/ana\.e2e|Ana Pérez/.test(txt.stdout), 'el informe no debe incluir los datos personales de quien consulta');
+
+    // Enviar por correo (proveedor de desarrollo): visible solo con sesión y confirma el envío
+    assert.equal(await page.isVisible('#email-report'), true);
+    await page.click('#email-report');
+    await page.waitForFunction(() => /Listo/.test(document.getElementById('email-status').textContent));
+    assert.match(await page.textContent('#email-status'), /te enviamos el informe en PDF a tu correo registrado/);
 
     // La política describe los datos que ahora se piden
     await page.goto(`${srv.base}/privacidad`);
@@ -1197,4 +1204,112 @@ test('auditoría de JavaScript permanente: el navegador queda listo solo y se re
     config.renderMode = previous;
     await render.closeBrowser();
   }
+});
+
+test('informe por correo: solo a la cuenta registrada, con PDF adjunto, límite de envíos y fallo controlado', async () => {
+  const { hashPassword } = require('../src/admin');
+  const { buildMessage } = require('../src/mailer');
+
+  // Cabeceras: saltos de línea inyectados no crean cabeceras nuevas
+  const msg = buildMessage({ from: 'Auditor <a@correo.cl>', to: 'b@correo.cl', subject: 'Hola\r\nBcc: x@mal.cl', text: 'x', attachments: [] });
+  assert.ok(!/^Bcc:/m.test(msg), 'no se puede inyectar una cabecera');
+  assert.throws(() => buildMessage({ from: 'a@correo.cl', to: 'b@correo.cl\r\nBcc: x@mal.cl', subject: 's', text: 'x' }));
+
+  // SMTP falso en memoria (sin cifrado, solo hacia localhost)
+  const received = [];
+  const smtp = require('node:net').createServer((sock) => {
+    const session = { cmds: [], data: '' };
+    let inData = false;
+    let buf = '';
+    sock.on('error', () => {}); // el cliente cierra el socket justo tras QUIT
+    sock.write('220 fake ESMTP\r\n');
+    sock.on('data', (d) => {
+      buf += d;
+      let i;
+      while ((i = buf.indexOf('\r\n')) >= 0) {
+        const line = buf.slice(0, i);
+        buf = buf.slice(i + 2);
+        if (inData) {
+          if (line === '.') { inData = false; received.push(session); sock.write('250 ok\r\n'); } else session.data += `${line}\r\n`;
+        } else {
+          session.cmds.push(line);
+          if (/^EHLO/.test(line)) sock.write('250-fake\r\n250 AUTH PLAIN\r\n');
+          else if (/^AUTH PLAIN/.test(line)) sock.write('235 ok\r\n');
+          else if (/^DATA/.test(line)) { inData = true; sock.write('354 go\r\n'); }
+          else if (/^QUIT/.test(line)) sock.end('221 bye\r\n');
+          else sock.write('250 ok\r\n');
+        }
+      }
+    });
+  });
+  await new Promise((r) => smtp.listen(0, '127.0.0.1', r));
+  const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'mail-'));
+  const srv = await startServer({
+    AUDIT_ALLOW_PRIVATE: '1', AUDIT_COOLDOWN_HOURS: '5', AUDIT_RATE_PER_MIN: '1000', RENDER_JS: 'off', SMS_PROVIDER: 'console',
+    MAIL_PROVIDER: 'smtp', SMTP_HOST: '127.0.0.1', SMTP_PORT: String(smtp.address().port), SMTP_SECURITY: 'none',
+    SMTP_USER: 'auditor@correo.cl', SMTP_PASS: 'clave-de-aplicacion', SMTP_FROM: 'Auditor <auditor@correo.cl>',
+    DATA_DIR: dataDir, ADMIN_USER: 'jefe', ADMIN_PASSWORD_HASH: hashPassword('contraseña-segura-1'),
+  });
+  const api = async (route, body, token) => {
+    const res = await fetch(`${srv.base}${route}`, { method: 'POST', headers: { 'Content-Type': 'application/json', ...(token ? { Authorization: `Bearer ${token}` } : {}) }, body: JSON.stringify(body) });
+    return { status: res.status, body: await res.json().catch(() => ({})) };
+  };
+  const lastCode = () => { const all = [...srv.logs().matchAll(/Código de verificación: (\d{6})/g)]; return all.length ? all[all.length - 1][1] : null; };
+
+  try {
+    const site = { url: bad.url };
+    assert.equal((await api('/api/audit/email', site)).status, 401, 'sin sesión no se envía nada');
+
+    const reg = await api('/api/auth/register', { name: 'Ana Pérez', email: 'ana.mail@correo.cl', phone: '+56 9 3333 4444', password: 'clave-muy-segura-2026', consent: true });
+    await waitFor(() => lastCode());
+    const token = (await api('/api/auth/verify', { challengeId: reg.body.challengeId, code: lastCode() })).body.token;
+
+    assert.equal((await api('/api/audit/email', site, token)).status, 404, 'primero hay que auditar el sitio');
+    assert.equal((await api('/api/audit', site, token)).status, 200);
+
+    const adminLogin = await api('/api/auth/login', { identifier: 'jefe', password: 'contraseña-segura-1' });
+    assert.equal((await api('/api/audit/email', site, adminLogin.body.token)).status, 403, 'el administrador no tiene correo de cuenta');
+
+    // El destinatario es siempre el correo de la cuenta, aunque el cliente mande otro
+    const sent = await api('/api/audit/email', { ...site, to: 'otro@mal.cl', email: 'otro@mal.cl' }, token);
+    assert.equal(sent.status, 200);
+    assert.equal(received.length, 1);
+    const mail = received[0];
+    assert.ok(mail.cmds.some((c) => c === 'RCPT TO:<ana.mail@correo.cl>'));
+    assert.ok(!mail.cmds.some((c) => /mal\.cl/.test(c)));
+    assert.ok(mail.cmds.includes('MAIL FROM:<auditor@correo.cl>'));
+    assert.ok(!/otro@mal\.cl/.test(mail.data));
+    const b64 = mail.data.split(/filename="[^"]+"\r\n\r\n/)[1].split('\r\n--')[0].replace(/\r\n/g, '');
+    assert.equal(Buffer.from(b64, 'base64').subarray(0, 5).toString(), '%PDF-', 'el adjunto es un PDF');
+    assert.ok(!/ana\.mail@correo\.cl|clave-de-aplicacion/.test(srv.logs()), 'los logs no guardan correo ni clave');
+
+    // Espera entre envíos
+    assert.equal((await api('/api/audit/email', site, token)).status, 429);
+
+  } finally { srv.child.kill(); smtp.close(); }
+});
+
+test('informe por correo: si el servidor de correo no responde, el usuario recibe un error claro y se conserva el cupo', async () => {
+  const closed = await new Promise((r) => { const s = require('node:net').createServer(); s.listen(0, '127.0.0.1', () => { const p = s.address().port; s.close(() => r(p)); }); });
+  const srv = await startServer({
+    AUDIT_ALLOW_PRIVATE: '1', AUDIT_RATE_PER_MIN: '1000', RENDER_JS: 'off', SMS_PROVIDER: 'console',
+    MAIL_PROVIDER: 'smtp', SMTP_HOST: '127.0.0.1', SMTP_PORT: String(closed), SMTP_SECURITY: 'none', SMTP_USER: 'a@correo.cl', SMTP_PASS: 'x',
+    DATA_DIR: fs.mkdtempSync(path.join(os.tmpdir(), 'mail-fail-')),
+  });
+  const api = async (route, body, token) => {
+    const res = await fetch(`${srv.base}${route}`, { method: 'POST', headers: { 'Content-Type': 'application/json', ...(token ? { Authorization: `Bearer ${token}` } : {}) }, body: JSON.stringify(body) });
+    return { status: res.status, body: await res.json().catch(() => ({})) };
+  };
+  const lastCode = () => { const all = [...srv.logs().matchAll(/Código de verificación: (\d{6})/g)]; return all.length ? all[all.length - 1][1] : null; };
+  try {
+    const reg = await api('/api/auth/register', { name: 'Eva Ruiz', email: 'eva.mail@correo.cl', phone: '+56 9 5555 6666', password: 'clave-muy-segura-2026', consent: true });
+    await waitFor(() => lastCode());
+    const token = (await api('/api/auth/verify', { challengeId: reg.body.challengeId, code: lastCode() })).body.token;
+    await api('/api/audit', { url: bad.url }, token);
+    const first = await api('/api/audit/email', { url: bad.url }, token);
+    assert.equal(first.status, 502);
+    assert.match(first.body.error, /No pudimos enviar el correo/);
+    assert.ok(!/ECONNREFUSED|127\.0\.0\.1/.test(JSON.stringify(first.body)), 'no se filtran detalles técnicos');
+    assert.equal((await api('/api/audit/email', { url: bad.url }, token)).status, 502, 'un fallo no activa la espera entre envíos');
+  } finally { srv.child.kill(); }
 });
