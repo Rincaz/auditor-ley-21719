@@ -129,7 +129,10 @@ let setupPromise = null;
 function run(command, args, timeoutMs = 10 * 60 * 1000) {
   return new Promise((resolve) => {
     let output = '';
-    const child = spawn(command, args, { cwd: PROJECT_ROOT, shell: isWindows, windowsHide: true, env: process.env });
+    // En Windows se pasa una sola cadena (constantes de este archivo) para evitar el aviso DEP0190
+    const child = isWindows
+      ? spawn([command, ...args].join(' '), { cwd: PROJECT_ROOT, shell: true, windowsHide: true, env: process.env })
+      : spawn(command, args, { cwd: PROJECT_ROOT, windowsHide: true, env: process.env });
     const timer = setTimeout(() => child.kill(), timeoutMs);
     child.stdout.on('data', (d) => { output = (output + d).slice(-2000); });
     child.stderr.on('data', (d) => { output = (output + d).slice(-2000); });
