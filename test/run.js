@@ -518,7 +518,8 @@ test('autoauditoría: el sitio cumple los criterios que revisa y respeta la priv
       // el formulario ahora pide nombre y correo: debe informar, pedir casilla expresa y no traerla marcada
       'forms_inform', 'forms_checkbox', 'forms_prechecked'];
     mustPass.forEach((id) => assert.equal(by[id].status, 'ok', `${id}: ${by[id].detail}`));
-    ['cmp_present', 'trackers_before', 'cookie_flags'].forEach((id) => assert.equal(by[id].status, 'na', id));
+    ['trackers_before', 'cookie_flags'].forEach((id) => assert.equal(by[id].status, 'na', id));
+    assert.equal(by.cmp_present.status, 'ok', 'el sitio tiene aviso de cookies y lo detecta');
     assert.ok(r.score >= 85, `la propia página debe puntuar alto (sin HTTPS local), fue ${r.score}`);
     console.log(`# Autoauditoría local: ${r.score}% (el punto de HTTPS solo puede cumplirse al publicarla con certificado)`);
 
@@ -646,6 +647,7 @@ test('E2E (Playwright): formulario con nombre y correo, validaciones, consentimi
   const browser = await playwright.chromium.launch();
   try {
     const context = await browser.newContext({ viewport: { width: 1100, height: 900 } });
+    await context.addInitScript(() => localStorage.setItem('consent-v1', JSON.stringify({ v: 1, choice: 'essential' })));
     const page = await context.newPage();
     const errors = [];
     page.on('console', (m) => { if (m.type() === 'error') errors.push(m.text()); });
@@ -700,7 +702,7 @@ test('E2E (Playwright): formulario con nombre y correo, validaciones, consentimi
 
     // Sin cookies ni almacenamiento en el navegador
     assert.deepEqual(await context.cookies(), []);
-    assert.equal(await page.evaluate(() => localStorage.length + sessionStorage.length), 0);
+    assert.deepEqual(await page.evaluate(() => [Object.keys(localStorage), sessionStorage.length]), [['consent-v1'], 0], 'solo se guarda la elección del aviso de cookies');
 
     // Se guardó la consulta con nombre y correo
     assert.ok(await waitFor(() => readConsultas(dataDir).some((r) => r.email === 'ana.e2e@correo.cl' && r.name === 'Ana Pérez')));
@@ -959,7 +961,9 @@ test('administración (Playwright): botón en la portada y texto legible sobre s
 
   try {
     for (const scheme of ['light', 'dark']) {
-      const page = await (await browser.newContext({ colorScheme: scheme, viewport: { width: 1100, height: 800 } })).newPage();
+      const ctx = await browser.newContext({ colorScheme: scheme, viewport: { width: 1100, height: 800 } });
+      await ctx.addInitScript(() => localStorage.setItem('consent-v1', JSON.stringify({ v: 1, choice: 'essential' })));
+      const page = await ctx.newPage();
 
       // Portada: el botón abre la ventana de acceso y el administrador entra por el mismo formulario
       await page.goto(srv.base);
@@ -1313,4 +1317,50 @@ test('informe por correo: si el servidor de correo no responde, el usuario recib
     assert.ok(!/ECONNREFUSED|127\.0\.0\.1/.test(JSON.stringify(first.body)), 'no se filtran detalles técnicos');
     assert.equal((await api('/api/audit/email', { url: bad.url }, token)).status, 502, 'un fallo no activa la espera entre envíos');
   } finally { srv.child.kill(); }
+});
+
+test('aviso de cookies (Playwright): aparece la primera vez, recuerda la elección y se puede cambiar desde el pie', { skip: !playwright && 'Playwright no instalado' }, async () => {
+  const srv = await startServer({ AUDIT_ALLOW_PRIVATE: '1', RENDER_JS: 'off', DATA_DIR: fs.mkdtempSync(path.join(os.tmpdir(), 'consent-')) });
+  const browser = await playwright.chromium.launch();
+  try {
+    const errors = [];
+    const context = await browser.newContext({ viewport: { width: 1100, height: 800 } });
+    const page = await context.newPage();
+    page.on('console', (m) => m.type() === 'error' && errors.push(m.text()));
+
+    await page.goto(srv.base);
+    await page.waitForSelector('#cookie-banner:not([hidden])');
+    assert.equal(await page.getAttribute('#cookie-banner', 'role'), 'region');
+    const a = await page.locator('#cookie-accept').boundingBox();
+    const b = await page.locator('#cookie-essential').boundingBox();
+    assert.ok(Math.abs(a.height - b.height) < 2, 'las dos opciones tienen el mismo peso visual');
+    assert.equal(await page.evaluate(() => document.cookie), '', 'el sitio no crea cookies');
+
+    await page.click('#cookie-accept');
+    assert.equal(await page.isVisible('#cookie-banner'), false);
+    assert.equal(await page.evaluate(() => window.Consent.choice()), 'all');
+    await page.reload();
+    await page.waitForLoadState('load');
+    assert.equal(await page.locator('#cookie-banner').count(), 0, 'no vuelve a aparecer tras elegir');
+
+    // Cambiar la elección desde el pie de página
+    await page.click('[data-consent-open]');
+    await page.waitForSelector('#cookie-banner:not([hidden])');
+    await page.click('#cookie-essential');
+    assert.equal(await page.evaluate(() => window.Consent.choice()), 'essential');
+    assert.equal(await page.evaluate(() => window.Consent.allowsOptional()), false);
+
+    // Disponible también en la política y en el panel; sin desborde horizontal en móvil
+    for (const route of ['/privacidad', '/admin']) {
+      const p2 = await (await browser.newContext({ viewport: { width: 390, height: 800 } })).newPage();
+      await p2.goto(`${srv.base}${route}`);
+      await p2.waitForSelector('#cookie-banner:not([hidden])');
+      assert.ok(await p2.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth), `sin scroll horizontal en ${route}`);
+      assert.equal(await p2.locator('[data-consent-open]').count(), 1);
+    }
+    const policy = await (await fetch(`${srv.base}/privacidad`)).text();
+    assert.match(policy, /Cookies y almacenamiento del navegador/);
+    assert.match(policy, /número de celular/);
+    assert.deepEqual(errors, [], 'sin errores de consola (CSP estricta)');
+  } finally { await browser.close(); srv.child.kill(); }
 });
