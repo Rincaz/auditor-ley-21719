@@ -33,6 +33,8 @@
   const auth = window.Auth;
   const isMember = () => auth.state.role !== null; // usuario registrado o administrador
 
+  const tierOfResult = (r) => (r ? (r.tier || (r.locked ? 'locked' : 'full')) : 'locked');
+  let lastRequester = null; // nombre y correo con los que un visitante pidió la revisión
   let lastResult = null;
   let lastUrl = '';
   let loadingTimer = null;
@@ -158,7 +160,7 @@
           'div',
           { class: `item ${item.status}` },
           el('div', { class: 'icon', 'aria-hidden': 'true' }, st.icon),
-          el('div', {}, el('h5', {}, item.title, el('span', { class: 'tag' }, st.tag)), el('p', {}, item.detail)),
+          el('div', {}, el('h5', {}, item.title, el('span', { class: 'tag' }, st.tag)), item.detailLocked ? [] : el('p', {}, item.detail)),
         );
       });
       const block = el('section', { class: 'category', 'data-issues': String(cat.items.filter((i) => i.status === 'fail' || i.status === 'partial').length) }, head, ...items);
@@ -218,6 +220,7 @@
     $('gauge').setAttribute('aria-label', `Cumplimiento: ${data.score === null ? 'sin datos' : `${data.score} por ciento`}`);
 
     renderRegistry(data);
+    renderHelpOffer(data);
 
     const counts = $('counts');
     counts.replaceChildren();
@@ -247,26 +250,80 @@
     if (!keepScroll) result.scrollIntoView({ behavior: 'smooth', block: 'start' });
   }
 
-  /* Bloqueos según la sesión: PDF y detalle son solo para usuarios registrados. */
+  /* Bloqueos según la sesión y el nivel: visitante (solo porcentaje), cuenta básica (sin explicaciones ni informe) y completo. */
   function applyAccess() {
-    const locked = !isMember() || Boolean(lastResult && lastResult.locked);
+    const tier = !isMember() ? 'locked' : tierOfResult(lastResult);
+    const locked = tier === 'locked';
+    const basic = tier === 'basic';
+    const blocked = locked || basic;
     const download = $('download');
-    download.disabled = locked;
-    download.classList.toggle('skeleton-btn', locked);
-    // Enviar por correo: solo cuentas de usuario (el correo registrado es el destino)
-    $('email-report').hidden = locked || auth.state.role !== 'user';
+    download.disabled = blocked;
+    download.classList.toggle('skeleton-btn', blocked);
+    // Enviar por correo: solo cuentas de usuario con los datos de empresa completos
+    $('email-report').hidden = tier !== 'full' || auth.state.role !== 'user';
     const wrap = $('download-wrap');
-    wrap.classList.toggle('is-locked', locked);
-    if (locked) wrap.setAttribute('data-tip', 'Crea una cuenta para descargarlo'); else wrap.removeAttribute('data-tip');
+    wrap.classList.toggle('is-locked', blocked);
+    if (locked) wrap.setAttribute('data-tip', 'Crea una cuenta para descargarlo');
+    else if (basic) wrap.setAttribute('data-tip', 'Completa los datos de tu empresa para descargarlo');
+    else wrap.removeAttribute('data-tip');
     $('detail-lock').hidden = !locked;
+    $('basic-note').hidden = !basic;
     $('only-issues').disabled = locked;
     $('categories').classList.toggle('is-locked-wrap', locked);
+  }
+
+  /* ¿Quieres que te contactemos? Se ofrece al terminar la revisión cuando hay puntos por corregir. */
+  function renderHelpOffer(data) {
+    const offer = $('help-offer');
+    const show = Boolean(data.contact) && auth.state.role !== 'admin';
+    offer.hidden = !show;
+    $('offer-form').hidden = false;
+    $('offer-done').hidden = true;
+    $('offer-consent').checked = false;
+    $('offer-phone').value = '';
+    $('offer-error').hidden = true;
+    // Con cuenta se usan los datos registrados; el visitante puede dejar un celular.
+    $('offer-phone-wrap').hidden = auth.state.role === 'user';
+  }
+
+  async function sendContactRequest() {
+    const err = $('offer-error');
+    err.hidden = true;
+    if (!$('offer-consent').checked) {
+      err.textContent = 'Marca la casilla para que podamos usar tus datos de contacto.';
+      err.hidden = false;
+      return;
+    }
+    const isUser = auth.state.role === 'user';
+    const body = { url: lastUrl, contactConsent: true };
+    if (!isUser) Object.assign(body, { ...(lastRequester || {}), consent: true, phone: $('offer-phone').value.trim() });
+    $('offer-yes').disabled = true;
+    try {
+      const res = await fetch('/api/audit/contact', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', ...(auth.token() ? { Authorization: `Bearer ${auth.token()}` } : {}) },
+        body: JSON.stringify(body),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(data.error || 'No pudimos registrar tu solicitud. Inténtalo nuevamente.');
+      $('offer-form').hidden = true;
+      $('offer-done').textContent = data.duplicate
+        ? 'Ya teníamos tu solicitud para este sitio. Te contactaremos pronto.'
+        : 'Listo: recibimos tu solicitud. Te contactaremos pronto para ayudarte.';
+      $('offer-done').hidden = false;
+    } catch (e) {
+      err.textContent = e instanceof TypeError ? 'No hay conexión con el servicio. Inténtalo nuevamente.' : e.message;
+      err.hidden = false;
+    } finally {
+      $('offer-yes').disabled = false;
+    }
   }
 
   /* Tras iniciar o cerrar sesión: ajusta la cabecera, el formulario y, si hay resultado, lo desbloquea o lo bloquea. */
   async function onAuthChange() {
     const role = auth.state.role;
     $('auth-open').hidden = role !== null;
+    $('company-open').hidden = role !== 'user';
     $('auth-logout').hidden = role === null;
     $('admin-link').hidden = role !== 'admin';
     $('user-name').hidden = role !== 'user';
@@ -279,7 +336,7 @@
     $('session-note').textContent = fromAccount ? `Sesión iniciada como ${auth.state.name}. Tus datos de contacto se toman de tu cuenta.` : '';
 
     if (lastResult && !result.hidden) {
-      if (isMember() && lastResult.locked) {
+      if (isMember() && (lastResult.locked || (tierOfResult(lastResult) === 'basic' && auth.state.hasCompany))) {
         try {
           const res = await fetch('/api/audit/report', {
             method: 'POST',
@@ -291,7 +348,7 @@
         showError('Ya iniciaste sesión. Vuelve a auditar la página para ver el detalle.');
       } else if (!isMember() && !lastResult.locked) {
         // Cerró sesión: el detalle ya cargado deja de mostrarse.
-        lastResult = { ...lastResult, locked: true, categories: lastResult.categories.map((c) => ({ key: c.key, name: c.name, locked: true, itemCount: c.items ? c.items.length : 3 })) };
+        lastResult = { ...lastResult, tier: 'locked', locked: true, categories: lastResult.categories.map((c) => ({ key: c.key, name: c.name, locked: true, itemCount: c.items ? c.items.length : 3 })) };
         renderCategories(lastResult);
       }
     }
@@ -301,12 +358,17 @@
   $('auth-open').addEventListener('click', () => auth.open('login'));
   $('auth-logout').addEventListener('click', () => auth.logout());
   // El botón deshabilitado no recibe clics: el contenedor abre el registro mientras esté bloqueado
-  $('download-wrap').addEventListener('click', () => { if ($('download-wrap').classList.contains('is-locked')) auth.open('register'); });
+  $('download-wrap').addEventListener('click', () => { if ($('download-wrap').classList.contains('is-locked') && !isMember()) auth.open('register'); });
+  $('download-wrap').addEventListener('click', () => { if (isMember() && tierOfResult(lastResult) === 'basic') auth.openCompany(); });
+  $('company-open').addEventListener('click', () => auth.openCompany());
+  $('basic-company').addEventListener('click', () => auth.openCompany());
+  $('offer-yes').addEventListener('click', sendContactRequest);
+  $('offer-no').addEventListener('click', () => { $('help-offer').hidden = true; });
   $('lock-register').addEventListener('click', () => auth.open('register'));
   $('lock-login').addEventListener('click', () => auth.open('login'));
 
   async function emailReport() {
-    if (!lastResult || lastResult.locked || auth.state.role !== 'user') return;
+    if (!lastResult || lastResult.locked || tierOfResult(lastResult) !== 'full' || auth.state.role !== 'user') return;
     const btn = $('email-report');
     const status = $('email-status');
     const say = (msg, isError) => { status.textContent = msg; status.hidden = !msg; status.classList.toggle('is-error', Boolean(isError)); };
@@ -329,7 +391,7 @@
   }
 
   function downloadReport() {
-    if (!lastResult || lastResult.locked || !isMember() || !window.Report) return;
+    if (!lastResult || lastResult.locked || tierOfResult(lastResult) !== 'full' || !isMember() || !window.Report) return;
     try {
       const bytes = window.Report.buildPdf(lastResult);
       const url = URL.createObjectURL(new Blob([bytes], { type: 'application/pdf' }));
@@ -373,6 +435,7 @@
     setLoading(true);
     try {
       lastUrl = value;
+      lastRequester = fromAccount ? null : { name, email };
       const data = await audit(fromAccount ? { url: value } : { url: value, name, email, consent: true });
       setLoading(false);
       renderResult(data);

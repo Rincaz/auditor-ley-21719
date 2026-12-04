@@ -37,10 +37,21 @@ const TRACKERS = [
   { name: 'Google Ads / DoubleClick', re: /googleadservices\.com|doubleclick\.net|googlesyndication\.com/i },
 ];
 
+// Cookies que dejan estas herramientas: si aparecen sin que nadie haya aceptado nada, el seguimiento ya está activo.
+const TRACKER_COOKIES = [
+  { name: 'Google Analytics', re: /^(_ga|_gid|_gat|_gcl_)/ },
+  { name: 'Meta Pixel (Facebook)', re: /^(_fbp|_fbc)$/ },
+  { name: 'Hotjar', re: /^_hj/ },
+  { name: 'Microsoft Clarity', re: /^(_clck|_clsk)$/ },
+  { name: 'TikTok Pixel', re: /^_ttp$/ },
+  { name: 'LinkedIn Insight', re: /^(li_sugr|bcookie|lidc)$/ },
+  { name: 'Google Ads / DoubleClick', re: /^(IDE|test_cookie|_gcl_aw)$/ },
+];
+
 const CMP_VENDORS = /cookiebot|onetrust|optanon|osano|cookieyes|cookie-law-info|complianz|cmplz|termly|iubenda|usercentrics|quantcast|trustarc|didomi|klaro|cookieconsent|cookie-notice|borlabs|axeptio|cookiefirst|consentmanager/i;
-const BANNER_TEXT = /(aceptar|acepto|aceptas)( todas)?( las| mis)? cookies|usamos cookies|utilizamos cookies|este sitio (web )?(usa|utiliza) cookies|configurar( las| mis)? cookies|gestionar( las| mis)? cookies|preferencias de cookies|we use cookies|accept (all )?cookies/;
+const BANNER_TEXT = /(aceptar|acepto|aceptas)( todas| todo| todos)?( las| mis)? cookies|aceptar todo(s)?\b|usamos cookies|utilizamos cookies|empleamos cookies|(este|nuestro) (sitio|portal|sitio web) (web )?(usa|utiliza|emplea) cookies|(usa|utiliza|emplea) cookies (propias|de terceros|para)|cookies (propias|de terceros)|configurar( las| mis)? cookies|configuracion de cookies|gestionar( las| mis)? cookies|personalizar( las| mis)? cookies|preferencias de cookies|aviso de cookies|rechazar (todas|todo|las cookies|cookies)|we use cookies|accept (all )?cookies|\bcookies\b.{0,80}\b(aceptar|rechazar|accept|reject)\b|\b(aceptar|rechazar|accept|reject)\b.{0,80}\bcookies\b/;
 // Se evalúa por elemento (separados por salto de línea) y exige relación con cookies: una casilla `consent` no es un banner.
-const BANNER_ATTRS = /(cookie|gdpr)[-_ ]?(banner|notice|bar|popup|modal|law|consent)|cookie-?law|cc-window|cmplz|ot-sdk|consent[-_](banner|notice|popup|modal|bar)/i;
+const BANNER_ATTRS = /(cookie|gdpr|rgpd)[-_ ]?(banner|notice|bar|popup|modal|law|consent|alert|dialog|wall|message|settings)|cookie-?law|cc-window|cc-banner|cky-|cmplz|ot-sdk|consent[-_](banner|notice|popup|modal|bar)/i;
 const REJECT_TEXT = /rechazar|denegar|no acepto|solo (las )?(cookies )?(necesarias|esenciales|tecnicas)|reject|decline|deny|only necessary|necessary only/;
 
 const PRIVACY_LINK = /privacidad|privacy|datos personales|proteccion de datos|tratamiento de datos|politica de datos/;
@@ -194,7 +205,8 @@ function extractSignals(html, baseUrl) {
   };
 }
 
-function detectTrackers(signals) {
+/** `live` (opcional): lo que se observó con el navegador real: { requests, cookies }. */
+function detectTrackers(signals, live = {}) {
   const found = new Map();
   const blocked = (s) =>
     !BLOCKING_TYPES.has(s.type) ||
@@ -218,14 +230,23 @@ function detectTrackers(signals) {
       if (t.re.test(src)) note(t.name, false);
     });
   });
+  // Sin que nadie haya aceptado nada, lo que el navegador pidió o guardó ya está activo.
+  (live.requests || []).forEach((url) => {
+    TRACKERS.forEach((t) => { if (t.re.test(url)) note(t.name, false); });
+  });
+  (live.cookies || []).forEach((c) => {
+    TRACKER_COOKIES.forEach((t) => { if (t.re.test(c.name)) note(t.name, false); });
+  });
   return [...found.entries()].map(([name, isBlocked]) => ({ name, blocked: isBlocked }));
 }
 
-function detectConsentManager(signals) {
+/** `live` (opcional): { banner: { found, text } } leído de la página ya cargada con el navegador real. */
+function detectConsentManager(signals, live = {}) {
   const scriptCorpus = signals.scripts.map((s) => `${s.src} ${s.inline.slice(0, 3000)}`).join(' ');
   const vendor = CMP_VENDORS.test(scriptCorpus) || CMP_VENDORS.test(signals.idClass);
-  const staticBanner = BANNER_TEXT.test(signals.bodyNorm) || BANNER_ATTRS.test(signals.idClass);
-  return { present: vendor || staticBanner, staticBanner };
+  const liveBanner = Boolean(live.banner && live.banner.found);
+  const staticBanner = BANNER_TEXT.test(signals.bodyNorm) || BANNER_ATTRS.test(signals.idClass) || liveBanner;
+  return { present: vendor || staticBanner, staticBanner, liveText: liveBanner ? norm(live.banner.text || '') : '' };
 }
 
 function findPolicyLinks(signals, limit = 2) {
@@ -260,7 +281,7 @@ const list = (items) => (items.length <= 1 ? items.join('') : `${items.slice(0, 
 
 /**
  * ctx = {
- *   isHttps, headers, setCookies, signals, trackers, cmp,
+ *   isHttps, headers, setCookies, signals, trackers, cmp, live? ({cookies, requests, banner} del navegador real),
  *   policy: { links:[{text,href}], fetched:[{href,ok,text,reason}] },
  *   httpRedirect: 'ok' | 'fail' | 'unknown'
  * }
@@ -414,7 +435,8 @@ function runChecks(ctx) {
 
   /* ---------- Cookies y seguimiento ---------- */
   const { trackers, cmp } = ctx;
-  const hasCookies = ctx.setCookies.length > 0;
+  const live = ctx.live || {};
+  const hasCookies = ctx.setCookies.length > 0 || (live.cookies || []).length > 0;
   const trackerNames = trackers.map((t) => t.name);
   const NO_TRACK = 'No detectamos herramientas de seguimiento en la página, por lo que no aplica.';
 
@@ -448,7 +470,7 @@ function runChecks(ctx) {
 
   if (!cmp.present) {
     add('reject_easy', 'cookies', L, 4, 'Se pueden rechazar las cookies de forma clara', null, 'No detectamos un aviso de cookies, por lo que no aplica.');
-  } else if (REJECT_TEXT.test(signals.bodyNorm)) {
+  } else if (REJECT_TEXT.test(`${signals.bodyNorm} ${cmp.liveText || ''}`)) {
     add('reject_easy', 'cookies', L, 4, 'Se pueden rechazar las cookies de forma clara', 1, 'El aviso de cookies ofrece una opción para rechazarlas o aceptar solo las necesarias.');
   } else if (cmp.staticBanner) {
     add('reject_easy', 'cookies', L, 4, 'Se pueden rechazar las cookies de forma clara', 0, 'El aviso de cookies no muestra una opción clara para rechazarlas.');
@@ -504,12 +526,16 @@ function runChecks(ctx) {
       'El sitio no activa ninguna de las protecciones básicas del navegador que revisamos.',
       `El sitio activa ${hp.filter((x) => x.ok).length} de 4 protecciones básicas. Faltan: ${list(hp.filter((x) => !x.ok).map((x) => x.label))}.`));
 
-  if (!ctx.setCookies.length) {
+  // Las que entrega el servidor se juzgan por sus marcas. Las que crea JavaScript no pueden ser HttpOnly, así que no se les exige.
+  const flagCookies = ctx.setCookies.length
+    ? ctx.setCookies
+    : (live.cookies || []).filter((c) => c.httpOnly).map((c) => `${c.name}=1; HttpOnly${c.secure ? '; Secure' : ''}`);
+  if (!flagCookies.length) {
     add('cookie_flags', 'security', S, 3, 'Las cookies del sitio viajan con protección', null, 'El sitio no entrega cookies al abrir la página principal, por lo que no aplica.');
   } else {
-    const protectedCookies = ctx.setCookies.filter((c) => (!ctx.isHttps || /;\s*secure/i.test(c)) && /;\s*httponly/i.test(c)).length;
-    const credit = protectedCookies / ctx.setCookies.length;
-    const total = ctx.setCookies.length;
+    const protectedCookies = flagCookies.filter((c) => (!ctx.isHttps || /;\s*secure/i.test(c)) && /;\s*httponly/i.test(c)).length;
+    const credit = protectedCookies / flagCookies.length;
+    const total = flagCookies.length;
     add('cookie_flags', 'security', S, 3, 'Las cookies del sitio viajan con protección', credit,
       yesNo(credit,
         total === 1 ? 'La cookie del sitio incluye las marcas de protección.' : `Las ${total} cookies del sitio incluyen las marcas de protección.`,

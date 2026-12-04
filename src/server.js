@@ -21,7 +21,8 @@ const admin = require('./admin');
 const { normalizeInput } = require('./net');
 const { Registry } = require('./registry');
 const { Users } = require('./users');
-const { Accounts, lockResult } = require('./accounts');
+const { Accounts, lockResult, basicResult, tierOf, normalizePhone } = require('./accounts');
+const { ContactRequests, STATUSES } = require('./contacts');
 
 const sessions = new admin.Sessions();
 const loginThrottle = new admin.LoginThrottle();
@@ -41,6 +42,14 @@ function getConsultations() {
     });
   }
   return consultations;
+}
+
+let contacts = null;
+function getContacts() {
+  if (!contacts) {
+    contacts = new ContactRequests(path.join(config.dataDir, 'contactos.json'), { retentionMs: config.retentionDays * 24 * 3600 * 1000 });
+  }
+  return contacts;
 }
 
 const PUBLIC_DIR = path.resolve(__dirname, '..', 'public');
@@ -98,7 +107,18 @@ const SECURITY_HEADERS = {
 /* ---------------- límites de uso (en memoria) ---------------- */
 
 const hits = new Map(); // ip -> timestamps
+const dailyHits = new Map(); // "u:<id>" | "v:<ip>" -> marcas de tiempo de las últimas 24 horas (solo en memoria)
+const DAY_MS = 24 * 3600 * 1000;
 let running = 0;
+
+/** Cuenta una revisión en el tope diario. Devuelve false (sin contar) si ya se alcanzó el máximo. */
+function takeDaily(key, max, now = Date.now()) {
+  const recent = (dailyHits.get(key) || []).filter((t) => now - t < DAY_MS);
+  if (recent.length >= max) { dailyHits.set(key, recent); return false; }
+  recent.push(now);
+  dailyHits.set(key, recent);
+  return true;
+}
 
 function clientIp(req) {
   if (config.trustProxy) {
@@ -120,6 +140,9 @@ setInterval(() => {
   const now = Date.now();
   for (const [ip, list] of hits) {
     if (!list.some((t) => now - t < 60000)) hits.delete(ip);
+  }
+  for (const [key, list] of dailyHits) {
+    if (!list.some((t) => now - t < DAY_MS)) dailyHits.delete(key);
   }
 }, 60000).unref();
 
@@ -192,6 +215,13 @@ function serveStatic(req, res) {
   });
 }
 
+/** Ajusta un resultado completo al nivel de acceso de quien lo pide. */
+function shapeFor(tier, full) {
+  if (tier === 'locked') return lockResult(full);
+  if (tier === 'basic') return basicResult(full);
+  return { ...full, tier: 'full' };
+}
+
 async function handleAudit(req, res) {
   const ip = clientIp(req);
   if (rateLimited(ip)) {
@@ -207,14 +237,26 @@ async function handleAudit(req, res) {
     const auth = accounts.authFor(req);
     // Con cuenta verificada los datos de contacto salen de la cuenta (el consentimiento se dio al registrarse).
     const requester = validateRequester(auth && auth.user ? { name: auth.user.name, email: auth.user.email, consent: true } : body); // antes de cualquier trabajo pesado
+    // Tope diario: sin cuenta es más bajo; los administradores no tienen tope.
+    if (!auth || auth.role === 'user') {
+      const max = auth ? config.limits.userDaily : config.limits.visitorDaily;
+      if (!takeDaily(auth ? `u:${auth.user.id}` : `v:${ip}`, max)) {
+        return sendJson(res, 429, {
+          error: auth
+            ? `Llegaste al máximo de ${max} revisiones por día. Vuelve a intentarlo mañana.`
+            : `Llegaste al máximo de ${max} revisiones diarias sin cuenta. Crea una cuenta para hacer más o vuelve mañana.`,
+          code: 'DAILY_LIMIT',
+        });
+      }
+    }
     const result = await runAudit(body.url);
     // 'site' es la clave del registro: permite al administrador unir sitios y consultas aunque haya redirecciones.
     const site = Registry.keyFor(normalizeInput(body.url).url);
     const consultations = getConsultations();
     consultations.add({ ...requester, host: result.host, site });
     await consultations.persist();
-    // Sin cuenta solo se entrega el puntaje: el detalle y el informe son para usuarios registrados.
-    return sendJson(res, 200, auth ? result : lockResult(result));
+    // Visitante: solo el puntaje. Cuenta sin datos de empresa: criterios sin explicaciones. Con empresa (o administrador): todo.
+    return sendJson(res, 200, shapeFor(tierOf(auth), result));
   } catch (err) {
     if (err instanceof AuditError) {
       // Por privacidad no se registra la IP de quien consulta.
@@ -236,7 +278,7 @@ async function handleReport(req, res) {
   try {
     const body = await readJsonBody(req);
     const full = latestResult(body.url);
-    return full ? sendJson(res, 200, full) : sendJson(res, 404, { error: 'Ese sitio no tiene una revisión reciente. Vuelve a auditarlo.' });
+    return full ? sendJson(res, 200, shapeFor(tierOf(accounts.authFor(req)), full)) : sendJson(res, 404, { error: 'Ese sitio no tiene una revisión reciente. Vuelve a auditarlo.' });
   } catch (err) {
     return sendJson(res, err.status || 400, { error: err.message });
   }
@@ -249,6 +291,7 @@ async function handleEmailReport(req, res) {
   const auth = accounts.authFor(req);
   if (!auth) return sendJson(res, 401, { error: 'Inicia sesión para recibir el informe por correo.' });
   if (auth.role !== 'user') return sendJson(res, 403, { error: 'Esta función es para cuentas de usuario con correo registrado.' });
+  if (tierOf(auth) !== 'full') return sendJson(res, 403, { error: 'Completa los datos de tu empresa para recibir el informe por correo.', code: 'NEEDS_COMPANY' });
   const now = Date.now();
   const recent = (emailSends.get(auth.user.id) || []).filter((t) => now - t < 3600000);
   if (recent.length && now - recent[recent.length - 1] < 30000) return sendJson(res, 429, { error: 'Espera unos segundos antes de pedir otro envío.' });
@@ -278,6 +321,50 @@ async function handleEmailReport(req, res) {
       return sendJson(res, 502, { error: 'No pudimos enviar el correo en este momento. Inténtalo más tarde o descarga el PDF.' });
     }
     return sendJson(res, err.status || 400, { error: err.message });
+  }
+}
+
+/** «Quiero que me contacten»: el usuario o visitante pide ayuda para cumplir; la solicitud llega al panel del administrador. */
+async function handleContact(req, res) {
+  if (req.method !== 'POST') return sendJson(res, 405, { error: 'Método no permitido.' });
+  if (rateLimited(`contact:${clientIp(req)}`)) return sendJson(res, 429, { error: 'Demasiadas solicitudes. Espera un minuto.' });
+  const auth = accounts.authFor(req);
+  if (auth && auth.role === 'admin') return sendJson(res, 403, { error: 'Los administradores no necesitan pedir contacto.' });
+  try {
+    const body = await readJsonBody(req, 4096);
+    if (body.contactConsent !== true) {
+      return sendJson(res, 400, { error: 'Para que te contactemos debes aceptar que usemos tus datos de contacto con ese fin.' });
+    }
+    const full = latestResult(body.url);
+    if (!full) return sendJson(res, 404, { error: 'Ese sitio no tiene una revisión reciente. Vuelve a auditarlo.' });
+
+    let who;
+    if (auth) {
+      const co = auth.user.company;
+      who = {
+        source: 'user',
+        name: (co && co.contactName) || auth.user.name,
+        email: (co && co.contactEmail) || auth.user.email,
+        phone: (co && co.contactPhone) || auth.user.phone,
+        company: co ? { rut: co.rut, name: co.name } : null,
+      };
+    } else {
+      const requester = validateRequester(body); // nombre, correo y consentimiento de la consulta
+      const phone = typeof body.phone === 'string' && body.phone.trim() ? normalizePhone(body.phone.trim()) : null;
+      if (body.phone && String(body.phone).trim() && !phone) return sendJson(res, 400, { error: 'Escribe un celular válido, por ejemplo +56 9 1234 5678, o déjalo en blanco.' });
+      who = { source: 'visitor', ...requester, phone, company: null };
+    }
+    // eslint-disable-next-line no-control-regex
+    const message = typeof body.message === 'string' ? body.message.replace(/[\u0000-\u001f\u007f<>]/g, ' ').trim().slice(0, 500) : '';
+    const store = getContacts();
+    const { duplicate } = store.add({ ...who, message, host: full.host, site: Registry.keyFor(normalizeInput(body.url).url), score: full.score });
+    await store.persist();
+    log.info('contact_requested', { source: who.source, duplicate });
+    return sendJson(res, 200, { ok: true, duplicate });
+  } catch (err) {
+    if (err instanceof AuditError) return sendJson(res, err.status, { error: err.message, code: err.code });
+    log.error('contact_failed', { message: err.message });
+    return sendJson(res, err.status || 400, { error: err.message || 'No pudimos registrar tu solicitud.' });
   }
 }
 
@@ -351,17 +438,38 @@ async function handleAdmin(req, res, pathname) {
       return sendJson(res, 200, { ok: true });
     }
     if (pathname === '/api/admin/sites' && req.method === 'GET') return sendJson(res, 200, siteReport());
+    if (pathname === '/api/admin/contacts' && req.method === 'GET') {
+      return sendJson(res, 200, { pending: getContacts().pendingCount(), contacts: getContacts().all() });
+    }
+    if (pathname === '/api/admin/contacts/status' && req.method === 'POST') {
+      const { id, status } = await readJsonBody(req);
+      if (!STATUSES.includes(status)) return sendJson(res, 400, { error: 'Estado no válido.' });
+      const rec = getContacts().setStatus(String(id || ''), status);
+      if (!rec) return sendJson(res, 404, { error: 'No encontramos esa solicitud.' });
+      await getContacts().persist();
+      return sendJson(res, 200, { ok: true, contact: rec });
+    }
     if (req.method !== 'POST') return sendJson(res, 405, { error: 'Método no permitido.' });
     const { email } = await readJsonBody(req);
     if (typeof email !== 'string' || !email.includes('@')) return sendJson(res, 400, { error: 'Indica un correo válido.' });
-    if (pathname === '/api/admin/consultas/export') return sendJson(res, 200, { email, records: getConsultations().find(email) });
+    if (pathname === '/api/admin/consultas/export') {
+      const acct = getUsers().findByEmail(email);
+      return sendJson(res, 200, {
+        email,
+        records: getConsultations().find(email),
+        contactRequests: getContacts().find(email),
+        account: acct ? { name: acct.name, email: acct.email, phone: acct.phone, company: acct.company || null, createdAt: acct.createdAt } : null,
+      });
+    }
     if (pathname === '/api/admin/consultas/delete') {
       const consultations = getConsultations();
       const removed = consultations.deleteByEmail(email);
       await consultations.persist();
-      const accountRemoved = getUsers().deleteByEmail(email); // derecho de supresión: también la cuenta
+      const accountRemoved = getUsers().deleteByEmail(email); // derecho de supresión: también la cuenta (con su empresa)
       if (accountRemoved) await getUsers().persist();
-      return sendJson(res, 200, { email, removed, accountRemoved });
+      const contactsRemoved = getContacts().deleteByEmail(email); // y sus solicitudes de contacto
+      if (contactsRemoved) await getContacts().persist();
+      return sendJson(res, 200, { email, removed, accountRemoved, contactsRemoved });
     }
     return sendJson(res, 404, { error: 'No encontrado.' });
   } catch (err) {
@@ -378,6 +486,7 @@ const server = http.createServer((req, res) => {
   }
   if (pathname === '/api/audit/report') return handleReport(req, res);
   if (pathname === '/api/audit/email') return handleEmailReport(req, res);
+  if (pathname === '/api/audit/contact') return handleContact(req, res);
   if (pathname === '/api/audit') {
     if (req.method !== 'POST') {
       res.setHeader('Allow', 'POST');
@@ -415,6 +524,8 @@ if (require.main === module) {
   setInterval(() => {
     const removed = registry.purge();
     const removedConsultas = consultas.purge();
+    const removedContacts = getContacts().purge();
+    if (removedContacts) getContacts().persist().catch((e) => log.error('contacts_persist_failed', { message: e.message }));
     const removedUsers = getUsers().purgeUnverified() + getUsers().purgeInactive(config.retentionDays * 24 * 3600 * 1000);
     if (removedUsers) getUsers().persist().catch((e) => log.error('users_persist_failed', { message: e.message }));
     if (removed || removedConsultas || removedUsers) log.info('retention_purge', { sites: removed, consultas: removedConsultas, users: removedUsers });
@@ -422,7 +533,7 @@ if (require.main === module) {
 
   const shutdown = (signal) => {
     log.info('server_stopping', { signal });
-    render.closeBrowser().finally(() => Promise.all([registry.queue, consultas.queue, getUsers().queue]).finally(() => server.close(() => process.exit(0))));
+    render.closeBrowser().finally(() => Promise.all([registry.queue, consultas.queue, getUsers().queue, getContacts().queue]).finally(() => server.close(() => process.exit(0))));
     setTimeout(() => process.exit(1), 10000).unref();
   };
   process.on('SIGTERM', () => shutdown('SIGTERM'));

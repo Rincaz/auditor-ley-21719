@@ -5,6 +5,8 @@ process.env.AUDIT_ALLOW_PRIVATE = '1'; // solo para los sitios de prueba locales
 process.env.RENDER_JS = 'auto'; // las pruebas heredadas miden el modo por demanda; el modo permanente tiene sus propias pruebas
 process.env.SMS_PROVIDER = 'memory'; // los SMS quedan en memoria, nunca salen a Internet
 process.env.RENDER_AUTOINSTALL = '0';
+process.env.AUDIT_VISITOR_DAILY = '100000'; // los topes diarios se prueban con servidores propios
+process.env.AUDIT_USER_DAILY = '100000';
 process.env.AUDIT_COOLDOWN_HOURS = '0'; // la espera se prueba con instancias propias del registro
 process.env.DATA_DIR = require('node:fs').mkdtempSync(require('node:path').join(require('node:os').tmpdir(), 'auditor-data-'));
 process.env.DATA_KEY = require('node:crypto').randomBytes(32).toString('hex'); // los datos se cifran también en las pruebas
@@ -663,7 +665,7 @@ test('E2E (Playwright): formulario con nombre y correo, validaciones, consentimi
     // Solo se piden URL, nombre, correo y consentimiento (nada de RUT ni dirección)
     const fields = await page.$$eval('#audit-form input', (els) => els.map((e) => `${e.name}:${e.type}`).sort());
     assert.deepEqual(fields, ['consent:checkbox', 'email:email', 'name:text', 'url:text']);
-    assert.equal(await page.locator('input[name*="rut" i], input[name*="direccion" i], input[name*="address" i]').count(), 0);
+    assert.equal(await page.locator('#audit-form input[name*="rut" i], #audit-form input[name*="direccion" i], #audit-form input[name*="address" i]').count(), 0, 'el formulario de la revisión no pide RUT ni dirección');
     assert.equal(await page.isChecked('#consent'), false, 'la casilla no debe venir marcada');
 
     const message = async () => (await page.textContent('#form-error')).trim();
@@ -732,7 +734,9 @@ test('E2E (Playwright): formulario con nombre y correo, validaciones, consentimi
     await page.fill('#reg-password', 'clave-muy-segura-2026');
     await page.check('#reg-consent');
     await page.click('#register-submit');
-    await page.waitForSelector('#code-form:not([hidden])');
+    await page.waitForSelector('#code-form:not([hidden])', { timeout: 8000 }).catch(async () => {
+      throw new Error(`el registro no avanzó al código: «${await page.textContent('#register-error')}» campos=${JSON.stringify(await page.$$eval('#register-form input', (els) => els.map((e) => [e.id, e.type === 'password' ? '***' : e.value])))}`);
+    });
     const smsCode = () => { const all = [...srv.logs().matchAll(/Código de verificación: (\d{6})/g)]; return all.length ? all[all.length - 1][1] : null; };
     assert.ok(await waitFor(() => smsCode()), 'el SMS de desarrollo debe llegar a la consola del servidor');
     await page.fill('#code-input', '000000');
@@ -742,9 +746,35 @@ test('E2E (Playwright): formulario con nombre y correo, validaciones, consentimi
     await page.fill('#code-input', smsCode());
     await page.click('#code-submit');
     await page.waitForSelector('#auth-dialog:not([open])', { state: 'attached' });
-    await page.waitForSelector('#download:not([disabled])');
+
+    // Cuenta básica: ve qué criterios se cumplen, pero sin explicaciones ni informe hasta completar los datos de la empresa
+    await page.waitForSelector('#basic-note:not([hidden])');
+    assert.equal(await page.isDisabled('#download'), true);
+    assert.equal(await page.getAttribute('#download-wrap', 'data-tip'), 'Completa los datos de tu empresa para descargarlo');
     assert.equal(await page.isVisible('#detail-lock'), false);
-    assert.ok(await page.locator('#categories .item').count() > 0, 'con cuenta se ve el detalle');
+    assert.ok(await page.locator('#categories .item').count() > 0, 'se ven los criterios');
+    assert.equal(await page.locator('#categories .item p').count(), 0, 'pero no sus explicaciones');
+    assert.equal(await page.isVisible('#email-report'), false);
+    assert.equal(await page.isVisible('#help-offer'), true, 'al terminar la revisión se ofrece que lo contacten');
+    await page.click('#basic-company');
+    await page.waitForSelector('#company-dialog[open]');
+    await page.fill('#co-rut', '76.086.428-4');
+    await page.fill('#co-name', 'Ana Pérez SpA');
+    await page.fill('#co-contact-email', 'contacto@anaperez.cl');
+    await page.fill('#co-contact-phone', '+56 9 8765 4321');
+    await page.click('#company-submit');
+    assert.match(await page.textContent('#company-error'), /consentimiento|aceptar|tratamiento/i, 'pide aceptar el tratamiento de los datos');
+    await page.check('#co-consent');
+    await page.click('#company-submit');
+    await page.waitForFunction(() => !document.getElementById('company-error').hidden);
+    assert.match(await page.textContent('#company-error'), /RUT/, 'un RUT con dígito verificador incorrecto se rechaza');
+    await page.fill('#co-rut', '76.086.428-5');
+    await page.click('#company-submit');
+    await page.waitForSelector('#company-dialog:not([open])', { state: 'attached' });
+    await page.waitForSelector('#download:not([disabled])');
+    assert.equal(await page.isVisible('#basic-note'), false);
+    assert.equal(await page.isVisible('#detail-lock'), false);
+    assert.ok(await page.locator('#categories .item p').count() > 0, 'con la empresa completa se ven las explicaciones');
     assert.equal(await page.locator('#categories .skeleton').count(), 0);
     assert.match(await page.textContent('#user-name'), /Ana Pérez/);
 
@@ -1210,6 +1240,8 @@ test('auditoría de JavaScript permanente: el navegador queda listo solo y se re
   }
 });
 
+const COMPANY = { rut: '76.086.428-5', name: 'Empresa Demo SpA', contactName: 'Ana Pérez', contactEmail: 'contacto@empresa.cl', contactPhone: '+56 9 3333 4444', consent: true };
+
 test('informe por correo: solo a la cuenta registrada, con PDF adjunto, límite de envíos y fallo controlado', async () => {
   const { hashPassword } = require('../src/admin');
   const { buildMessage } = require('../src/mailer');
@@ -1268,6 +1300,11 @@ test('informe por correo: solo a la cuenta registrada, con PDF adjunto, límite 
     await waitFor(() => lastCode());
     const token = (await api('/api/auth/verify', { challengeId: reg.body.challengeId, code: lastCode() })).body.token;
 
+    const blocked = await api('/api/audit/email', site, token);
+    assert.equal(blocked.status, 403, 'sin datos de empresa la cuenta no recibe el informe por correo');
+    assert.equal(blocked.body.code, 'NEEDS_COMPANY');
+    assert.equal((await api('/api/auth/company', COMPANY, token)).status, 200);
+
     assert.equal((await api('/api/audit/email', site, token)).status, 404, 'primero hay que auditar el sitio');
     assert.equal((await api('/api/audit', site, token)).status, 200);
 
@@ -1310,6 +1347,7 @@ test('informe por correo: si el servidor de correo no responde, el usuario recib
     const reg = await api('/api/auth/register', { name: 'Eva Ruiz', email: 'eva.mail@correo.cl', phone: '+56 9 5555 6666', password: 'clave-muy-segura-2026', consent: true });
     await waitFor(() => lastCode());
     const token = (await api('/api/auth/verify', { challengeId: reg.body.challengeId, code: lastCode() })).body.token;
+    assert.equal((await api('/api/auth/company', COMPANY, token)).status, 200);
     await api('/api/audit', { url: bad.url }, token);
     const first = await api('/api/audit/email', { url: bad.url }, token);
     assert.equal(first.status, 502);
@@ -1363,4 +1401,403 @@ test('aviso de cookies (Playwright): aparece la primera vez, recuerda la elecci�
     assert.match(policy, /número de celular/);
     assert.deepEqual(errors, [], 'sin errores de consola (CSP estricta)');
   } finally { await browser.close(); srv.child.kill(); }
+});
+
+/* ------------------------- gráfico, cookies, recuperación de contraseña, niveles, empresa y contacto ------------------------- */
+
+const { normalizeRut, rutDv } = require('../src/company');
+
+/** Servidor de pruebas con cuentas por SMS en consola y un administrador; devuelve ayudantes para llamar a la API. */
+async function accountsServer(extraEnv = {}) {
+  const { hashPassword } = require('../src/admin');
+  const srv = await startServer({
+    AUDIT_ALLOW_PRIVATE: '1', AUDIT_COOLDOWN_HOURS: '0', AUDIT_RATE_PER_MIN: '1000', RENDER_JS: 'off', SMS_PROVIDER: 'console',
+    DATA_DIR: fs.mkdtempSync(path.join(os.tmpdir(), 'tiers-')), ADMIN_USER: 'jefe', ADMIN_PASSWORD_HASH: hashPassword('contraseña-segura-1'),
+    ...extraEnv,
+  });
+  const api = async (route, body, token) => {
+    const res = await fetch(`${srv.base}${route}`, {
+      method: body === undefined ? 'GET' : 'POST',
+      headers: { 'Content-Type': 'application/json', ...(token ? { Authorization: `Bearer ${token}` } : {}) },
+      body: body === undefined ? undefined : JSON.stringify(body),
+    });
+    return { status: res.status, body: await res.json().catch(() => ({})) };
+  };
+  const codes = () => [...srv.logs().matchAll(/Código de verificación: (\d{6})/g)].map((m) => m[1]);
+  const lastCode = () => codes().pop() || null;
+  /** Registra y verifica una cuenta; devuelve su token. */
+  const signUp = async (user) => {
+    const before = codes().length;
+    const reg = await api('/api/auth/register', { password: 'clave-muy-segura-2026', consent: true, ...user });
+    assert.equal(reg.status, 200, JSON.stringify(reg.body));
+    await waitFor(() => codes().length > before);
+    return (await api('/api/auth/verify', { challengeId: reg.body.challengeId, code: lastCode() })).body.token;
+  };
+  const adminToken = async () => (await api('/api/auth/login', { identifier: 'jefe', password: 'contraseña-segura-1' })).body.token;
+  return { srv, api, codes, lastCode, signUp, adminToken };
+}
+
+test('RUT: se valida con su dígito verificador y se normaliza', () => {
+  assert.equal(rutDv('76086428'), '5');
+  assert.equal(normalizeRut('76086428-5'), '76.086.428-5');
+  assert.equal(normalizeRut('760864285'), '76.086.428-5');
+  assert.equal(normalizeRut('12.345.678-5'), '12.345.678-5');
+  assert.equal(normalizeRut('76.086.428-4'), null, 'dígito verificador incorrecto');
+  assert.equal(normalizeRut('abc'), null);
+  assert.equal(normalizeRut(null), null);
+  assert.equal(normalizeRut('1-9'), null, 'demasiado corto');
+});
+
+test('cookies: el aviso y el seguimiento se detectan también con lo que observa el navegador', () => {
+  const base = extractSignals('<html><body><h1>Hola</h1><p>Nada más que contenido.</p></body></html>', 'https://sitio.cl/');
+  // Sin navegador no se ve nada; con el aviso visible leído de la página sí
+  assert.equal(detectConsentManager(base).present, false);
+  const live = { banner: { found: true, text: 'Usamos cookies para analizar el tráfico. Aceptar todas Rechazar' }, requests: [], cookies: [] };
+  const cmp = detectConsentManager(base, live);
+  assert.equal(cmp.present, true);
+  // Textos de avisos comunes que antes no se reconocían
+  ['Aceptar todo', 'Este sitio web utiliza cookies propias y de terceros', 'Rechazar todas', 'Configuración de cookies', 'Aviso de cookies']
+    .forEach((t) => assert.equal(detectConsentManager(extractSignals(`<html><body><div><p>${t}</p></div><p>${'contenido '.repeat(40)}</p></body></html>`, 'https://sitio.cl/')).present, true, t));
+  assert.equal(detectConsentManager(extractSignals('<html><body><footer><a href="/cookies">Política de cookies</a></footer></body></html>', 'https://sitio.cl/')).present, false, 'un enlace en el pie no es un aviso');
+
+  // Seguimiento activo: pedidos de red y cookies que dejan las herramientas
+  const requests = ['https://www.googletagmanager.com/gtag/js?id=G-1', 'https://connect.facebook.net/en_US/fbevents.js'];
+  const names = detectTrackers(base, { requests, cookies: [] }).map((t) => t.name);
+  assert.ok(names.includes('Google Analytics') && names.includes('Meta Pixel (Facebook)'));
+  const fromCookies = detectTrackers(base, { requests: [], cookies: [{ name: '_ga' }, { name: '_fbp' }, { name: 'sesion' }] });
+  assert.deepEqual(fromCookies.map((t) => t.name).sort(), ['Google Analytics', 'Meta Pixel (Facebook)']);
+  assert.ok(fromCookies.every((t) => t.blocked === false), 'si existen antes del permiso, están activas');
+
+  // Las cookies que ve el navegador cuentan como cookies del sitio
+  const ctx = {
+    isHttps: true, tlsInvalid: false, headers: {}, setCookies: [], signals: base, trackers: detectTrackers(base, { requests, cookies: [{ name: '_ga' }] }),
+    cmp, live: { cookies: [{ name: '_ga', httpOnly: false, secure: true }, { name: 'sid', httpOnly: true, secure: true }], requests, banner: live.banner },
+    policy: { links: [], fetched: [] }, httpRedirect: 'ok',
+  };
+  const by = Object.fromEntries(runChecks(ctx).map((c) => [c.id, c]));
+  assert.equal(by.cmp_present.status, 'ok');
+  assert.equal(by.reject_easy.status, 'ok', 'el aviso visible ofrece rechazar');
+  assert.notEqual(by.trackers_before.status, 'ok', 'hay herramientas activas antes del permiso');
+  assert.notEqual(by.cookie_policy.status, 'na', 'hay cookies, así que se evalúa su información');
+  assert.equal(by.cookie_flags.credit, 1, 'solo se juzgan las cookies que pudo fijar el servidor (HttpOnly)');
+});
+
+test('cookies (navegador real): detecta un aviso que aparece tarde y las cookies creadas por scripts', { skip: renderSkip }, async () => {
+  const late = await startSite((req, res) => html(res, `<!doctype html><html lang="es"><head><title>Tarde</title></head><body>
+    <h1>Tienda</h1><p>${'Vendemos cosas útiles. '.repeat(20)}</p>
+    <script>
+      document.cookie = '_ga=GA1.1.123; path=/';
+      setTimeout(function () {
+        var d = document.createElement('div');
+        d.id = 'cmp-box'; d.style.cssText = 'position:fixed;bottom:0;left:0;right:0;background:#fff;padding:20px';
+        d.innerHTML = '<p>Usamos cookies para analizar el tráfico.</p><button>Aceptar todas</button><button>Rechazar</button>';
+        document.body.appendChild(d);
+      }, 700);
+    </script></body></html>`));
+  const config = require('../src/config');
+  const previous = config.renderMode;
+  config.renderMode = 'always';
+  try {
+    const page = await render.renderPage(new URL(late.url));
+    assert.ok(page.cookies.some((c) => c.name === '_ga'), 've la cookie que creó el script');
+    assert.ok(!('value' in page.cookies[0]), 'nunca se conserva el valor de las cookies');
+    assert.equal(page.banner.found, true, 'espera y encuentra el aviso que apareció después de cargar');
+    assert.match(page.banner.text, /Rechazar/);
+    const r = await runAudit(late.url, { registry: tmpRegistry(0) });
+    const by = Object.fromEntries(r.categories.flatMap((c) => c.items).map((i) => [i.id, i]));
+    assert.equal(by.cmp_present.status, 'ok', by.cmp_present.detail);
+    assert.equal(by.reject_easy.status, 'ok', by.reject_easy.detail);
+    assert.notEqual(by.trackers_before.status, 'ok', 'la cookie _ga existe antes de aceptar nada');
+  } finally {
+    config.renderMode = previous;
+    await render.closeBrowser();
+    late.server.close();
+  }
+});
+
+test('recuperar contraseña: código por SMS, misma respuesta exista o no la cuenta, un solo uso y cierra sesiones', async () => {
+  const t = await accountsServer();
+  try {
+    const email = 'laura.rec@correo.cl';
+    const token = await t.signUp({ name: 'Laura Rec', email, phone: '+56 9 7000 1111' });
+    assert.equal((await t.api('/api/auth/me', undefined, token)).status, 200);
+    const sent = t.codes().length;
+
+    // Cuenta inexistente: misma forma de respuesta y ningún SMS
+    const ghost = await t.api('/api/auth/forgot', { identifier: 'nadie@correo.cl' });
+    assert.equal(ghost.status, 200);
+    assert.ok(ghost.body.challengeId);
+    assert.equal(ghost.body.phoneHint, 'tu celular registrado');
+    await new Promise((r) => setTimeout(r, 150));
+    assert.equal(t.codes().length, sent, 'no se envía ningún SMS a una cuenta que no existe');
+    assert.equal((await t.api('/api/auth/reset', { challengeId: ghost.body.challengeId, code: '123456', password: 'nueva-clave-2026x' })).status, 400);
+    assert.equal((await t.api('/api/auth/forgot', { identifier: 'no-es-correo' })).status, 400);
+
+    // Cuenta real
+    const real = await t.api('/api/auth/forgot', { identifier: ` ${email.toUpperCase()} ` });
+    assert.equal(real.status, 200);
+    assert.equal(real.body.phoneHint, ghost.body.phoneHint, 'la respuesta no revela si la cuenta existe ni el celular');
+    await waitFor(() => t.codes().length > sent);
+    const code = t.lastCode();
+    const wrong = code === '000000' ? '111111' : '000000';
+
+    assert.equal((await t.api('/api/auth/reset', { challengeId: real.body.challengeId, code, password: 'corta1' })).status, 400, 'contraseña débil');
+    assert.equal((await t.api('/api/auth/reset', { challengeId: real.body.challengeId, code: wrong, password: 'nueva-clave-2026x' })).status, 400, 'código incorrecto');
+    // El código de recuperación no sirve para iniciar sesión
+    const asLogin = await t.api('/api/auth/verify', { challengeId: real.body.challengeId, code });
+    assert.equal(asLogin.status, 400);
+    assert.equal(asLogin.body.token, undefined);
+
+    const done = await t.api('/api/auth/reset', { challengeId: real.body.challengeId, code, password: 'nueva-clave-2026x' });
+    assert.equal(done.status, 200);
+    assert.equal((await t.api('/api/auth/reset', { challengeId: real.body.challengeId, code, password: 'otra-clave-2026xy' })).status, 400, 'el código se usa una sola vez');
+
+    assert.equal((await t.api('/api/auth/me', undefined, token)).status, 401, 'las sesiones abiertas se cierran');
+    assert.equal((await t.api('/api/auth/login', { identifier: email, password: 'clave-muy-segura-2026' })).status, 401, 'la contraseña anterior ya no sirve');
+    const login = await t.api('/api/auth/login', { identifier: email, password: 'nueva-clave-2026x' });
+    assert.equal(login.status, 200);
+    assert.equal(login.body.purpose, 'login', 'la contraseña nueva sigue exigiendo el SMS');
+    assert.ok(!/nueva-clave|laura\.rec|7000 1111|70001111/i.test(t.srv.logs()), 'los logs no guardan datos personales ni contraseñas');
+  } finally { t.srv.child.kill(); }
+});
+
+test('niveles de acceso: la cuenta básica no ve explicaciones ni informe hasta completar la empresa', async () => {
+  const t = await accountsServer();
+  try {
+    const site = { url: bad.url };
+    const token = await t.signUp({ name: 'Beto Básico', email: 'beto@correo.cl', phone: '+56 9 7000 2222' });
+
+    const basic = await t.api('/api/audit', site, token);
+    assert.equal(basic.status, 200);
+    assert.equal(basic.body.tier, 'basic');
+    const items = basic.body.categories.flatMap((c) => c.items);
+    assert.ok(items.length > 10 && items.every((i) => i.detail === '' && i.detailLocked && i.title && i.status), 'criterios y estado, sin explicaciones');
+    assert.equal((await t.api('/api/audit/report', site, token)).body.tier, 'basic');
+    assert.equal((await t.api('/api/audit/email', site, token)).body.code, 'NEEDS_COMPANY');
+    assert.equal((await t.api('/api/auth/me', undefined, token)).body.hasCompany, false);
+
+    // Empresa: validaciones
+    const company = { rut: '76.086.428-5', name: 'Beto SpA', contactName: 'Beto Díaz', contactEmail: 'contacto@beto.cl', contactPhone: '+56 2 2345 6789', consent: true };
+    assert.equal((await t.api('/api/auth/company', company)).status, 401, 'sin sesión no se guarda');
+    assert.equal((await t.api('/api/auth/company', company, await t.adminToken())).status, 401, 'el administrador no tiene empresa');
+    assert.equal((await t.api('/api/auth/company', { ...company, rut: '76.086.428-4' }, token)).body.code, 'BAD_RUT');
+    assert.equal((await t.api('/api/auth/company', { ...company, name: '<b>' }, token)).status, 400);
+    assert.equal((await t.api('/api/auth/company', { ...company, contactEmail: 'x' }, token)).status, 400);
+    assert.equal((await t.api('/api/auth/company', { ...company, contactPhone: '123' }, token)).status, 400);
+    assert.equal((await t.api('/api/auth/company', { ...company, consent: false }, token)).body.code, 'NO_CONSENT');
+    assert.equal((await t.api('/api/auth/company', undefined, token)).status, 200, 'GET devuelve lo guardado');
+    assert.equal((await t.api('/api/auth/company', undefined, token)).body.company, null);
+
+    const saved = await t.api('/api/auth/company', { ...company, rut: '760864285' }, token);
+    assert.equal(saved.status, 200);
+    assert.equal(saved.body.company.rut, '76.086.428-5', 'el RUT queda normalizado');
+    assert.equal(saved.body.company.contactPhone, '+56223456789', 'se acepta teléfono fijo de empresa');
+    assert.equal((await t.api('/api/auth/company', undefined, token)).body.company.name, 'Beto SpA');
+    assert.equal((await t.api('/api/auth/me', undefined, token)).body.hasCompany, true);
+
+    const full = await t.api('/api/audit', site, token);
+    assert.equal(full.body.tier, 'full');
+    assert.ok(full.body.categories.flatMap((c) => c.items).every((i) => i.detail && !i.detailLocked), 'con empresa se ve todo');
+    assert.equal((await t.api('/api/audit/report', site, token)).body.tier, 'full');
+    assert.equal((await t.api('/api/audit/email', site, token)).status, 200, 'ya puede pedir el correo (simulado sin SMTP)');
+
+    // Administrador: siempre completo. Visitante: solo el porcentaje
+    assert.equal((await t.api('/api/audit', { ...site, name: 'Jefe', email: 'jefe@correo.cl', consent: true }, await t.adminToken())).body.tier, 'full');
+    const visitor = await t.api('/api/audit', { ...site, name: 'Visita', email: 'v@correo.cl', consent: true });
+    assert.equal(visitor.body.tier, 'locked');
+
+    // Los datos de la empresa se borran junto con la cuenta
+    const del = await t.api('/api/admin/consultas/delete', { email: 'beto@correo.cl' }, await t.adminToken());
+    assert.equal(del.body.accountRemoved, 1);
+    assert.equal((await t.api('/api/auth/me', undefined, token)).status, 401);
+  } finally { t.srv.child.kill(); }
+});
+
+test('tope diario de revisiones: más bajo sin cuenta, más alto con cuenta y sin tope para el administrador', async () => {
+  const t = await accountsServer({ AUDIT_VISITOR_DAILY: '2', AUDIT_USER_DAILY: '3' });
+  try {
+    const visit = () => t.api('/api/audit', { url: bad.url, name: 'Visita', email: 'v@correo.cl', consent: true });
+    assert.equal((await visit()).status, 200);
+    assert.equal((await visit()).status, 200);
+    const over = await visit();
+    assert.equal(over.status, 429);
+    assert.equal(over.body.code, 'DAILY_LIMIT');
+    assert.match(over.body.error, /Crea una cuenta/);
+
+    const token = await t.signUp({ name: 'Uri Usuario', email: 'uri@correo.cl', phone: '+56 9 7000 3333' });
+    for (let i = 0; i < 3; i += 1) assert.equal((await t.api('/api/audit', { url: bad.url }, token)).status, 200);
+    assert.equal((await t.api('/api/audit', { url: bad.url }, token)).status, 429, 'la cuenta también tiene tope');
+
+    const admin = await t.adminToken();
+    for (let i = 0; i < 5; i += 1) assert.equal((await t.api('/api/audit', { url: bad.url, name: 'Jefe', email: 'jefe@correo.cl', consent: true }, admin)).status, 200);
+    // Una solicitud inválida no gasta el cupo
+    assert.equal((await t.api('/api/audit', { url: bad.url, name: 'x', email: 'malo', consent: true })).status, 400, 'se valida antes de contar');
+    assert.equal((await visit()).status, 429, 'y el visitante sigue con el cupo agotado');
+  } finally { t.srv.child.kill(); }
+});
+
+test('solicitud de contacto: llega al administrador con teléfono y empresa, se gestiona y se borra con los datos de la persona', async () => {
+  const t = await accountsServer();
+  try {
+    const site = { url: bad.url };
+    // Sin revisión previa, sin consentimiento o con datos inválidos no se registra nada
+    assert.equal((await t.api('/api/audit/contact', { ...site, name: 'Vera Visita', email: 'vera@correo.cl', consent: true, contactConsent: true })).status, 404);
+    await t.api('/api/audit', { ...site, name: 'Vera Visita', email: 'vera@correo.cl', consent: true });
+    assert.equal((await t.api('/api/audit/contact', { ...site, name: 'Vera Visita', email: 'vera@correo.cl', consent: true })).status, 400, 'falta aceptar el contacto');
+    assert.equal((await t.api('/api/audit/contact', { ...site, name: 'Vera Visita', email: 'vera@correo.cl', consent: true, contactConsent: true, phone: '12' })).status, 400);
+    assert.equal((await t.api('/api/audit/contact', { ...site, name: '', email: 'vera@correo.cl', consent: true, contactConsent: true })).status, 400);
+
+    const ok = await t.api('/api/audit/contact', { ...site, name: 'Vera Visita', email: 'Vera@correo.cl', consent: true, contactConsent: true, phone: '+56 9 8111 2222', message: 'Necesito ayuda <b>pronto</b>' });
+    assert.equal(ok.status, 200);
+    assert.equal(ok.body.duplicate, false);
+    const again = await t.api('/api/audit/contact', { ...site, name: 'Vera Visita', email: 'vera@correo.cl', consent: true, contactConsent: true });
+    assert.equal(again.body.duplicate, true, 'no se duplica la misma solicitud pendiente');
+
+    // Cuenta con empresa: usa el contacto de la empresa
+    const token = await t.signUp({ name: 'Uma Usuaria', email: 'uma@correo.cl', phone: '+56 9 7000 4444' });
+    await t.api('/api/auth/company', { rut: '76.086.428-5', name: 'Uma SpA', contactName: 'Uma Gerente', contactEmail: 'gerencia@uma.cl', contactPhone: '+56 9 6000 5555', consent: true }, token);
+    await t.api('/api/audit', site, token);
+    assert.equal((await t.api('/api/audit/contact', { ...site, contactConsent: true }, token)).status, 200);
+    assert.equal((await t.api('/api/audit/contact', { ...site, contactConsent: true }, await t.adminToken())).status, 403, 'el administrador no pide contacto');
+
+    // Panel de administración
+    assert.equal((await t.api('/api/admin/contacts')).status, 401);
+    assert.equal((await t.api('/api/admin/contacts', undefined, token)).status, 401, 'un usuario no ve las solicitudes');
+    const admin = await t.adminToken();
+    const list = await t.api('/api/admin/contacts', undefined, admin);
+    assert.equal(list.status, 200);
+    assert.equal(list.body.pending, 2);
+    const vera = list.body.contacts.find((c) => c.email === 'vera@correo.cl');
+    const uma = list.body.contacts.find((c) => c.email === 'gerencia@uma.cl');
+    assert.equal(vera.phone, '+56981112222');
+    assert.equal(vera.source, 'visitor');
+    assert.ok(!/<b>/.test(vera.message), 'el mensaje se limpia');
+    assert.equal(uma.phone, '+56960005555');
+    assert.deepEqual(uma.company, { rut: '76.086.428-5', name: 'Uma SpA' });
+    assert.equal(uma.name, 'Uma Gerente');
+    assert.equal(typeof vera.score, 'number');
+
+    assert.equal((await t.api('/api/admin/contacts/status', { id: vera.id, status: 'raro' }, admin)).status, 400);
+    assert.equal((await t.api('/api/admin/contacts/status', { id: 'no-existe', status: 'contacted' }, admin)).status, 404);
+    assert.equal((await t.api('/api/admin/contacts/status', { id: vera.id, status: 'contacted' }, token)).status, 401);
+    const upd = await t.api('/api/admin/contacts/status', { id: vera.id, status: 'contacted' }, admin);
+    assert.equal(upd.body.contact.status, 'contacted');
+    assert.ok(upd.body.contact.handledAt);
+    const after = await t.api('/api/admin/contacts', undefined, admin);
+    assert.equal(after.body.pending, 1);
+    assert.equal(after.body.contacts[0].email, 'gerencia@uma.cl', 'las pendientes van primero');
+
+    // Derecho de acceso y de supresión
+    const exp = await t.api('/api/admin/consultas/export', { email: 'uma@correo.cl' }, admin);
+    assert.equal(exp.body.account.company.name, 'Uma SpA', 'el acceso incluye los datos de la empresa');
+    const del = await t.api('/api/admin/consultas/delete', { email: 'vera@correo.cl' }, admin);
+    assert.equal(del.body.contactsRemoved, 1);
+    assert.equal((await t.api('/api/admin/contacts', undefined, admin)).body.contacts.length, 1);
+    assert.ok(!/vera@correo|8111 2222|56981112222/.test(t.srv.logs()), 'los logs no guardan datos de contacto');
+  } finally { t.srv.child.kill(); }
+});
+
+const acceptedCookies = () => localStorage.setItem('consent-v1', JSON.stringify({ v: 1, choice: 'essential', at: new Date().toISOString() }));
+
+test('interfaz (Playwright): gráfico con lo que cumple en verde y lo que no en rojo, oferta de contacto y panel del administrador', { skip: !playwright && 'Playwright no instalado' }, async () => {
+  const t = await accountsServer();
+  const browser = await playwright.chromium.launch();
+  try {
+    const ctx = await browser.newContext({ viewport: { width: 1100, height: 900 } });
+    await ctx.addInitScript(acceptedCookies);
+    const page = await ctx.newPage();
+    const errors = [];
+    page.on('pageerror', (e) => errors.push(String(e)));
+    await page.goto(t.srv.base);
+    await page.fill('#url', bad.url);
+    await page.fill('#name', 'Vera Visita');
+    await page.fill('#email', 'vera.ui@correo.cl');
+    await page.check('#consent');
+    await page.click('#submit');
+    await page.waitForSelector('#result:not([hidden])');
+
+    // Gráfico: lo que cumple (arco) en verde y lo que no (fondo) en rojo, igual que en los puntos de la lista
+    const colors = await page.evaluate(() => {
+      const paint = (v) => { const i = document.createElement('i'); i.style.color = `var(--${v})`; document.body.append(i); const c = getComputedStyle(i).color; i.remove(); return c; };
+      return {
+        track: getComputedStyle(document.querySelector('.gauge-track')).stroke,
+        fill: getComputedStyle(document.querySelector('.gauge-fill')).stroke,
+        ok: paint('ok'), fail: paint('fail'),
+      };
+    });
+    assert.equal(colors.fill, colors.ok, 'el arco de lo que cumple es verde');
+    assert.equal(colors.track, colors.fail, 'el resto es rojo');
+    assert.equal(await page.locator('.gauge-legend li').count(), 2);
+
+    // Oferta de contacto al terminar la revisión
+    assert.equal(await page.isVisible('#help-offer'), true);
+    assert.equal(await page.isVisible('#offer-phone'), true, 'el visitante puede dejar un celular');
+    await page.click('#offer-yes');
+    assert.match(await page.textContent('#offer-error'), /casilla/i, 'exige aceptar que usen sus datos');
+    await page.fill('#offer-phone', '+56 9 8111 2222');
+    await page.check('#offer-consent');
+    await page.click('#offer-yes');
+    await page.waitForSelector('#offer-done:not([hidden])');
+    assert.match(await page.textContent('#offer-done'), /recibimos tu solicitud/i);
+    assert.equal(await page.isVisible('#offer-form'), false);
+
+    // "No, gracias" oculta la oferta
+    await page.click('#again');
+    await page.fill('#url', bad.url);
+    await page.click('#submit');
+    await page.waitForSelector('#result:not([hidden])');
+    assert.equal(await page.isVisible('#help-offer'), true);
+    await page.click('#offer-no');
+    assert.equal(await page.isVisible('#help-offer'), false);
+
+    // Panel del administrador: ve a quién llamar
+    const admin = await ctx.newPage();
+    await admin.goto(`${t.srv.base}/admin`);
+    await admin.fill('#user', 'jefe');
+    await admin.fill('#password', 'contraseña-segura-1');
+    await admin.click('#login-submit');
+    await admin.waitForSelector('#contact-rows tr');
+    const row = admin.locator('#contact-rows tr').first();
+    assert.match(await row.textContent(), /Vera Visita/);
+    assert.equal(await row.locator('a[href="tel:+56981112222"]').count(), 1, 'el teléfono es un enlace para llamar');
+    assert.equal(await row.locator('a[href="mailto:vera.ui@correo.cl"]').count(), 1);
+    assert.match(await admin.textContent('#pending-badge'), /1 pendiente/);
+    await row.getByRole('button', { name: 'Marcar contactada' }).click();
+    await admin.waitForSelector('#contact-rows tr[data-status="contacted"]');
+    assert.equal(await admin.isVisible('#pending-badge'), false);
+    assert.deepEqual(errors, []);
+  } finally { await browser.close(); t.srv.child.kill(); }
+});
+
+test('interfaz (Playwright): recuperar la contraseña con el código por SMS', { skip: !playwright && 'Playwright no instalado' }, async () => {
+  const t = await accountsServer();
+  const browser = await playwright.chromium.launch();
+  try {
+    await t.signUp({ name: 'Rita Recupera', email: 'rita.ui@correo.cl', phone: '+56 9 7000 5555' });
+    const ctx = await browser.newContext({ viewport: { width: 1100, height: 900 } });
+    await ctx.addInitScript(acceptedCookies);
+    const page = await ctx.newPage();
+    await page.goto(t.srv.base);
+    await page.click('#auth-open');
+    await page.click('#login-forgot');
+    await page.waitForSelector('#forgot-form:not([hidden])');
+    await page.click('#forgot-submit');
+    assert.match(await page.textContent('#forgot-error'), /correo/i, 'pide el correo');
+    await page.fill('#forgot-id', 'rita.ui@correo.cl');
+    const before = t.codes().length;
+    await page.click('#forgot-submit');
+    await page.waitForSelector('#reset-form:not([hidden])');
+    assert.ok(await waitFor(() => t.codes().length > before));
+    assert.match(await page.textContent('#reset-help'), /Si existe una cuenta/);
+
+    await page.fill('#reset-code', t.lastCode());
+    await page.fill('#reset-password', 'corta1');
+    await page.click('#reset-submit');
+    assert.match(await page.textContent('#reset-error'), /10 caracteres/);
+    await page.fill('#reset-password', 'clave-nueva-2026x');
+    await page.click('#reset-submit');
+    await page.waitForSelector('#login-form:not([hidden])');
+    assert.match(await page.textContent('#login-info'), /cambiaste tu contraseña/i);
+    assert.equal((await t.api('/api/auth/login', { identifier: 'rita.ui@correo.cl', password: 'clave-nueva-2026x' })).status, 200);
+  } finally { await browser.close(); t.srv.child.kill(); }
 });

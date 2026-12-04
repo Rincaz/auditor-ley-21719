@@ -18,6 +18,7 @@
         <div class="nav-actions">
           <span id="user-name" class="nav-user" hidden></span>
           <a id="admin-link" class="nav-link" href="/admin" hidden>Panel de administración</a>
+          <button id="company-open" type="button" class="nav-btn" hidden>Mi empresa</button>
           <button id="auth-open" type="button" class="nav-btn">Iniciar sesión</button>
           <button id="auth-logout" type="button" class="nav-btn" hidden>Cerrar sesión</button>
         </div>
@@ -72,12 +73,15 @@
 
     <section id="result" hidden aria-labelledby="result-title">
       <div class="score-card">
+        <div class="gauge-wrap">
         <div class="gauge" id="gauge" role="img" aria-label="Porcentaje de cumplimiento">
           <svg viewBox="0 0 140 140" aria-hidden="true">
             <circle class="gauge-track" cx="70" cy="70" r="60"></circle>
             <circle class="gauge-fill" id="gauge-fill" cx="70" cy="70" r="60"></circle>
           </svg>
           <div class="gauge-label"><span id="gauge-number">0</span><small>%</small></div>
+        </div>
+        <ul class="gauge-legend" aria-hidden="true"><li>Cumple</li><li class="bad">No cumple</li></ul>
         </div>
         <div class="score-meta">
           <p class="kicker">Resultado para</p>
@@ -99,7 +103,32 @@
 
       <div id="cooldown" class="callout info" role="status" hidden></div>
       <div id="contact" class="callout contact" hidden></div>
+      <div id="help-offer" class="callout offer" hidden>
+        <h4>¿Quieres que te contactemos para ayudarte a cumplir los requisitos?</h4>
+        <p>Un asesor puede llamarte o escribirte para ayudarte a corregir los puntos pendientes de este informe.</p>
+        <div id="offer-form" class="offer-form">
+          <label id="offer-phone-wrap" class="auth-field"><span>Celular de contacto (opcional)</span>
+            <input id="offer-phone" type="tel" inputmode="tel" autocomplete="tel" placeholder="+56 9 1234 5678" maxlength="20"></label>
+          <label class="auth-consent" for="offer-consent">
+            <input id="offer-consent" type="checkbox">
+            <span>Acepto que usen mis datos de contacto para comunicarse conmigo sobre este informe, según la
+              <a href="/privacidad" target="_blank" rel="noopener">política de privacidad</a>.</span>
+          </label>
+          <p id="offer-error" class="auth-error" role="alert" hidden></p>
+          <div class="lock-actions">
+            <button id="offer-yes" type="button" class="btn-primary">Sí, quiero que me contacten</button>
+            <button id="offer-no" type="button" class="btn-ghost">No, gracias</button>
+          </div>
+        </div>
+        <p id="offer-done" class="offer-done" role="status" hidden></p>
+      </div>
       <div id="notes" class="notes" hidden></div>
+
+      <div id="basic-note" class="callout info" hidden>
+        <h4>Tu cuenta aún es básica</h4>
+        <p>Ves qué criterios cumple el sitio y cuáles no. Las explicaciones de cada punto y el informe en PDF o por correo se desbloquean al completar los datos de tu empresa.</p>
+        <p><button id="basic-company" type="button" class="btn-primary">Completar datos de mi empresa</button></p>
+      </div>
 
       <div class="toolbar">
         <h3>Detalle de la revisión</h3>
@@ -155,6 +184,32 @@
         <p id="login-error" class="auth-error" role="alert" hidden></p>
         <button id="login-submit" type="submit" class="btn-primary">Entrar</button>
         <p class="auth-note">Si eres usuario, te enviaremos un código por SMS para confirmar que eres tú.</p>
+        <div class="auth-links"><button id="login-forgot" type="button" class="btn-ghost small">¿Olvidaste tu contraseña?</button></div>
+        <p id="login-info" class="auth-note" role="status" hidden></p>
+      </form>
+
+      <form id="forgot-form" class="auth-form" novalidate hidden>
+        <p class="auth-note">Escribe el correo de tu cuenta. Te enviaremos un código por SMS al celular registrado para que elijas una contraseña nueva.</p>
+        <label class="auth-field"><span>Correo electrónico</span>
+          <input id="forgot-id" name="username" type="text" inputmode="email" autocomplete="username" autocapitalize="off" spellcheck="false" maxlength="254" required></label>
+        <p class="auth-note">Usamos tu correo solo para enviarte el código. Más información en la <a href="/privacidad" target="_blank" rel="noopener">política de privacidad</a>.</p>
+        <p id="forgot-error" class="auth-error" role="alert" hidden></p>
+        <button id="forgot-submit" type="submit" class="btn-primary">Enviar código</button>
+        <div class="auth-links"><button id="forgot-back" type="button" class="btn-ghost small">Volver</button></div>
+      </form>
+
+      <form id="reset-form" class="auth-form" novalidate hidden>
+        <p id="reset-help" class="auth-note"></p>
+        <label class="auth-field"><span>Código de 6 dígitos</span>
+          <input id="reset-code" class="auth-code" inputmode="numeric" autocomplete="one-time-code" maxlength="7" placeholder="000000" required></label>
+        <label class="auth-field"><span>Contraseña nueva (mínimo 10 caracteres, con letras y números)</span>
+          <input id="reset-password" name="new-password" type="password" autocomplete="new-password" maxlength="128" required></label>
+        <p id="reset-error" class="auth-error" role="alert" hidden></p>
+        <button id="reset-submit" type="submit" class="btn-primary">Cambiar contraseña</button>
+        <div class="auth-links">
+          <button id="reset-resend" type="button" class="btn-ghost small" disabled>Reenviar código</button>
+          <button id="reset-back" type="button" class="btn-ghost small">Volver</button>
+        </div>
       </form>
 
       <form id="register-form" class="auth-form" novalidate hidden>
@@ -185,6 +240,34 @@
           <button id="code-resend" type="button" class="btn-ghost small" disabled>Reenviar código</button>
           <button id="code-back" type="button" class="btn-ghost small">Volver</button>
         </div>
+      </form>
+    </div>
+  </dialog>
+
+  <dialog id="company-dialog" class="auth-dialog" aria-labelledby="company-title">
+    <div class="auth-box">
+      <button id="company-close" type="button" class="auth-close" aria-label="Cerrar">×</button>
+      <h2 id="company-title">Mi empresa</h2>
+      <form id="company-form" class="auth-form" novalidate>
+        <p class="auth-note">Estos datos desbloquean el detalle completo, el informe en PDF y el envío por correo. Los usamos solo para identificar a tu empresa y contactarte, según la
+          <a href="/privacidad" target="_blank" rel="noopener">política de privacidad</a>.</p>
+        <label class="auth-field"><span>RUT de la empresa</span>
+          <input id="co-rut" name="rut" inputmode="text" autocomplete="off" placeholder="76.123.456-7" maxlength="14" required></label>
+        <label class="auth-field"><span>Nombre de la empresa</span>
+          <input id="co-name" name="organization" autocomplete="organization" maxlength="120" required></label>
+        <label class="auth-field"><span>Persona de contacto</span>
+          <input id="co-contact-name" name="contact-name" autocomplete="name" maxlength="100" required></label>
+        <label class="auth-field"><span>Correo de contacto</span>
+          <input id="co-contact-email" name="contact-email" type="email" autocomplete="email" maxlength="254" required></label>
+        <label class="auth-field"><span>Teléfono de contacto</span>
+          <input id="co-contact-phone" name="contact-phone" type="tel" inputmode="tel" autocomplete="tel" placeholder="+56 9 1234 5678" maxlength="20" required></label>
+        <label class="auth-consent" for="co-consent">
+          <input id="co-consent" type="checkbox" required>
+          <span>Acepto el tratamiento de estos datos de mi empresa y de contacto, según la política de privacidad.</span>
+        </label>
+        <p id="company-error" class="auth-error" role="alert" hidden></p>
+        <p id="company-ok" class="auth-note" role="status" hidden></p>
+        <button id="company-submit" type="submit" class="btn-primary">Guardar datos</button>
       </form>
     </div>
   </dialog>

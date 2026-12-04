@@ -6,6 +6,7 @@ const log = require('./logger');
 const sms = require('./sms');
 const { Challenges } = require('./mfa');
 const { AuditError } = require('./errors');
+const { validateCompany } = require('./company');
 
 /**
  * Cuentas de usuarios con segundo factor por SMS.
@@ -26,7 +27,7 @@ const SMS_PER_HOUR = { ip: 6, phone: 4 };
 const HOUR = 3600 * 1000;
 
 const bearer = (req) => String(req.headers.authorization || '').replace(/^Bearer /, '');
-const publicUser = (u) => ({ name: u.name, email: u.email, phoneHint: maskPhone(u.phone) });
+const publicUser = (u) => ({ name: u.name, email: u.email, phoneHint: maskPhone(u.phone), hasCompany: Boolean(u.company) });
 
 function fail(status, message, code) {
   throw new AuditError(code || 'AUTH', message, status);
@@ -134,7 +135,7 @@ class Accounts {
   }
 
   sessionFor(user) {
-    return { ...this.userSessions.create(Date.now(), { userId: user.id }), role: 'user', user: { name: user.name, email: user.email } };
+    return { ...this.userSessions.create(Date.now(), { userId: user.id }), role: 'user', user: { name: user.name, email: user.email, hasCompany: Boolean(user.company) } };
   }
 
   async register(body, ip) {
@@ -184,8 +185,47 @@ class Accounts {
     return this.startChallenge(user, user.phoneVerified ? 'login' : 'register', ip);
   }
 
+  /**
+   * Olvidé mi contraseña: envía un código por SMS al celular registrado. La respuesta es la misma exista o no la cuenta,
+   * para que nadie pueda averiguar qué correos están registrados.
+   */
+  async forgot(body, ip) {
+    const email = String((body && body.identifier) || '').trim().toLowerCase();
+    if (!EMAIL.test(email) || email.length > 254) fail(400, 'Escribe el correo con el que creaste tu cuenta.', 'BAD_EMAIL');
+    const user = this.getUsers().findByEmail(email);
+    const generic = 'tu celular registrado';
+    if (!user || !user.phoneVerified) {
+      // Desafío falso: ningún SMS sale y ningún código sirve, pero el comportamiento externo es idéntico.
+      if (!this.smsAllowed(ip, `fake:${crypto.randomBytes(4).toString('hex')}`)) fail(429, 'Pediste demasiados códigos. Espera un rato antes de intentarlo de nuevo.', 'SMS_LIMIT');
+      const { id } = this.challenges.create({ userId: null, purpose: 'reset' });
+      return { challengeId: id, purpose: 'reset', phoneHint: generic };
+    }
+    const started = await this.startChallenge(user, 'reset', ip);
+    return { ...started, phoneHint: generic };
+  }
+
+  /** Cambia la contraseña con el código recibido por SMS y cierra todas las sesiones abiertas de esa cuenta. */
+  async reset(body) {
+    const id = String((body && body.challengeId) || '');
+    validatePassword(body && body.password); // antes de gastar un intento del código
+    const entry = this.challenges.get(id);
+    if (!entry || entry.purpose !== 'reset') fail(400, 'El código venció. Pide uno nuevo.', 'CODE_EXPIRED');
+    const result = this.challenges.verify(id, body.code);
+    if (result.error === 'expired') fail(400, 'El código venció. Pide uno nuevo.', 'CODE_EXPIRED');
+    if (result.error === 'locked') fail(429, 'Demasiados intentos. Pide un código nuevo.', 'CODE_LOCKED');
+    if (result.error === 'wrong') fail(400, `Código incorrecto. Te quedan ${result.left} intento(s).`, 'CODE_WRONG');
+    const users = this.getUsers();
+    if (!result.userId || !users.setPassword(result.userId, admin.hashPassword(body.password))) fail(400, 'El código venció. Pide uno nuevo.', 'CODE_EXPIRED');
+    await users.persist();
+    this.userSessions.destroyWhere('userId', result.userId);
+    log.info('password_reset_ok');
+    return { ok: true };
+  }
+
   async verify(body) {
     const id = String((body && body.challengeId) || '');
+    const entry = this.challenges.get(id);
+    if (entry && entry.purpose === 'reset') fail(400, 'Ese código es para cambiar la contraseña.', 'CODE_PURPOSE');
     const result = this.challenges.verify(id, body && body.code);
     if (result.error === 'expired') fail(400, 'El código venció. Pide uno nuevo.', 'CODE_EXPIRED');
     if (result.error === 'locked') fail(429, 'Demasiados intentos. Pide un código nuevo.', 'CODE_LOCKED');
@@ -204,6 +244,12 @@ class Accounts {
   async resend(body, ip) {
     const id = String((body && body.challengeId) || '');
     const entry = this.challenges.get(id);
+    if (entry && entry.userId === null) { // desafío falso de «olvidé mi contraseña»: misma respuesta, sin enviar nada
+      const next = this.challenges.resend(id);
+      if (next.error === 'wait') fail(429, `Espera ${next.wait} segundos para pedir otro código.`, 'CODE_WAIT');
+      if (next.error) fail(429, 'Ya pediste el máximo de códigos. Empieza de nuevo.', 'CODE_LIMIT');
+      return { ok: true, phoneHint: 'tu celular registrado' };
+    }
     const user = entry && this.getUsers().findById(entry.userId);
     if (!user) fail(400, 'La verificación venció. Empieza de nuevo.', 'CODE_EXPIRED');
     if (!this.smsAllowed(ip, user.phone)) fail(429, 'Pediste demasiados códigos. Espera un rato antes de intentarlo de nuevo.', 'SMS_LIMIT');
@@ -216,7 +262,18 @@ class Accounts {
       log.error('sms_failed', { message: err.message });
       fail(502, 'No pudimos enviar el SMS. Inténtalo más tarde.', 'SMS_FAILED');
     }
-    return { ok: true, phoneHint: maskPhone(user.phone) };
+    return { ok: true, phoneHint: entry.purpose === 'reset' ? 'tu celular registrado' : maskPhone(user.phone) };
+  }
+
+  /** Guarda el perfil de empresa de la cuenta que hace la solicitud. */
+  saveCompany(req, body) {
+    const auth = this.authFor(req);
+    if (!auth || auth.role !== 'user') fail(401, 'Inicia sesión con tu cuenta para guardar los datos de tu empresa.', 'AUTH');
+    const company = validateCompany(body, { normalizePhone });
+    const users = this.getUsers();
+    users.setCompany(auth.user.id, company);
+    users.persist().catch((err) => log.error('users_persist_failed', { message: err.message }));
+    return { ok: true, company: auth.user.company };
   }
 
   me(req) {
@@ -244,6 +301,11 @@ class Accounts {
         const me = this.me(req);
         return sendJson(res, me ? 200 : 401, me || { error: 'Sin sesión.' });
       }
+      if (pathname === '/api/auth/company' && req.method === 'GET') {
+        const auth = this.authFor(req);
+        if (!auth || auth.role !== 'user') return sendJson(res, 401, { error: 'Inicia sesión con tu cuenta.' });
+        return sendJson(res, 200, { company: auth.user.company || null });
+      }
       if (req.method !== 'POST') return sendJson(res, 405, { error: 'Método no permitido.' });
       if (rateLimited(`auth:${ip}`)) return sendJson(res, 429, { error: 'Demasiadas solicitudes. Espera un minuto.' });
 
@@ -259,6 +321,9 @@ class Accounts {
       if (pathname === '/api/auth/login') return sendJson(res, 200, await this.login(body, ip));
       if (pathname === '/api/auth/verify') return sendJson(res, 200, await this.verify(body));
       if (pathname === '/api/auth/resend') return sendJson(res, 200, await this.resend(body, ip));
+      if (pathname === '/api/auth/company') return sendJson(res, 200, this.saveCompany(req, body));
+      if (pathname === '/api/auth/forgot') return sendJson(res, 200, await this.forgot(body, ip));
+      if (pathname === '/api/auth/reset') return sendJson(res, 200, await this.reset(body));
       return sendJson(res, 404, { error: 'No encontrado.' });
     } catch (err) {
       if (err instanceof AuditError) return sendJson(res, err.status, { error: err.message, code: err.code });
@@ -268,14 +333,37 @@ class Accounts {
   }
 }
 
+/**
+ * Nivel de acceso: 'locked' (visitante), 'basic' (cuenta sin datos de empresa) o 'full' (cuenta con empresa, o administrador).
+ * El nivel lo decide siempre el servidor: lo que no corresponde al nivel nunca sale en la respuesta.
+ */
+function tierOf(auth) {
+  if (!auth) return 'locked';
+  if (auth.role === 'admin') return 'full';
+  return auth.user && auth.user.company ? 'full' : 'basic';
+}
+
+/** Cuenta básica: ve qué criterios cumple y cuáles no, pero sin las explicaciones ni el informe. */
+function basicResult(result) {
+  return {
+    ...result,
+    tier: 'basic',
+    categories: result.categories.map((c) => ({
+      ...c,
+      items: c.items.map((i) => ({ id: i.id, category: i.category, title: i.title, status: i.status, detail: '', detailLocked: true })),
+    })),
+  };
+}
+
 /** Resultado para visitantes sin cuenta: puntaje y resumen, sin el detalle ni los datos para el PDF. */
 function lockResult(result) {
   const { categories, ...rest } = result;
   return {
     ...rest,
+    tier: 'locked',
     locked: true,
     categories: categories.map((c) => ({ key: c.key, name: c.name, locked: true, itemCount: c.items.length })),
   };
 }
 
-module.exports = { Accounts, lockResult, normalizePhone, maskPhone };
+module.exports = { Accounts, lockResult, basicResult, tierOf, normalizePhone, maskPhone };

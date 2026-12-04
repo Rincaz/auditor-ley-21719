@@ -28,6 +28,12 @@ module.exports = {
   // Se lee en cada llamada para poder cambiarlo en pruebas. NUNCA activar en producción.
   allowPrivate: () => process.env.AUDIT_ALLOW_PRIVATE === '1',
 
+  // Revisiones por día: sin cuenta (por IP, solo en memoria) y con cuenta (por usuario). Los administradores no tienen tope.
+  limits: {
+    visitorDaily: int(process.env.AUDIT_VISITOR_DAILY, 5),
+    userDaily: int(process.env.AUDIT_USER_DAILY, 15),
+  },
+
   // Registro de análisis
   dataDir: process.env.DATA_DIR || path.resolve(__dirname, '..', 'data'),
   cooldownHours: num(process.env.AUDIT_COOLDOWN_HOURS, 5),

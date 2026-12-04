@@ -68,6 +68,22 @@ class Users {
     return user;
   }
 
+  setPassword(id, passHash) {
+    const user = this.findById(id);
+    if (!user) return false;
+    user.passHash = passHash;
+    user.passChangedAt = new Date().toISOString();
+    return true;
+  }
+
+  /** Datos de la empresa de la cuenta (RUT, nombre y contacto). */
+  setCompany(id, company) {
+    const user = this.findById(id);
+    if (!user) return false;
+    user.company = { ...company, updatedAt: new Date().toISOString() };
+    return true;
+  }
+
   remove(id) {
     const before = this.users.length;
     this.users = this.users.filter((u) => u.id !== id);

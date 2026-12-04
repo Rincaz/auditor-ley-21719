@@ -116,6 +116,7 @@ async function analyze(input) {
   let html = null;
   let rendered = false;
   let renderReason = null;
+  let live = null; // lo que se observó con el navegador real: cookies guardadas, pedidos y aviso visible
 
   if (home.status >= 400) {
     // Muchos sitios bloquean clientes simples: se intenta con un navegador real antes de rendirse.
@@ -130,6 +131,7 @@ async function analyze(input) {
       );
     }
     ({ html, headers, setCookies, url: finalUrl } = page);
+    live = { cookies: page.cookies, requests: page.requests, banner: page.banner };
     rendered = true;
     renderReason = 'blocked';
   } else {
@@ -145,13 +147,14 @@ async function analyze(input) {
     if (page && page.status < 400) {
       html = page.html;
       signals = extractSignals(html, finalUrl.href);
+      live = { cookies: page.cookies, requests: page.requests, banner: page.banner };
       rendered = true;
       renderReason = looksSpa ? 'spa' : 'always';
     }
   }
 
-  const trackers = detectTrackers(signals);
-  const cmp = detectConsentManager(signals);
+  const trackers = detectTrackers(signals, live || {});
+  const cmp = detectConsentManager(signals, live || {});
   const policyLinks = findPolicyLinks(signals);
   const [fetched, httpRedirect] = await Promise.all([loadPolicies(policyLinks), probeHttpRedirect(finalUrl)]);
 
@@ -163,6 +166,7 @@ async function analyze(input) {
     signals,
     trackers,
     cmp,
+    live: live || undefined,
     policy: { links: policyLinks, fetched },
     httpRedirect,
   });

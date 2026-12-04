@@ -5,6 +5,7 @@
   const KEY = 'admin-token';
   let token = null;
   let data = null;
+  let contacts = [];
 
   // La sesión vive solo en esta pestaña (sessionStorage); si no está disponible, queda en memoria.
   const store = {
@@ -91,7 +92,61 @@
     $('empty').hidden = sites.length > 0;
   }
 
+  const STATUS_LABEL = { pending: 'Pendiente', contacted: 'Contactada', closed: 'Cerrada' };
+  const NEXT_ACTIONS = {
+    pending: [['contacted', 'Marcar contactada'], ['closed', 'Cerrar']],
+    contacted: [['closed', 'Cerrar'], ['pending', 'Volver a pendiente']],
+    closed: [['pending', 'Reabrir']],
+  };
+
+  async function setContactStatus(id, status) {
+    setError('contacts-error', '');
+    try {
+      await api('/api/admin/contacts/status', { method: 'POST', body: JSON.stringify({ id, status }) });
+      await loadContacts();
+    } catch (err) {
+      setError('contacts-error', err.message);
+    }
+  }
+
+  function renderContacts() {
+    const rows = $('contact-rows');
+    rows.replaceChildren();
+    contacts.forEach((c) => {
+      const phone = c.phone && /^\+?\d{6,16}$/.test(c.phone)
+        ? el('a', { class: 'contact-phone', href: `tel:${c.phone}` }, c.phone)
+        : el('span', { class: 'muted' }, 'Sin teléfono: escribir al correo');
+      const person = el('td', {}, el('strong', {}, c.name), el('br'), el('a', { href: `mailto:${c.email}` }, c.email));
+      if (c.message) person.append(el('br'), el('span', { class: 'muted small' }, `«${c.message}»`));
+      const actions = el('div', { class: 'contact-actions' }, (NEXT_ACTIONS[c.status] || []).map(([status, label]) => {
+        const b = el('button', { type: 'button', class: 'btn-ghost small' }, label);
+        b.addEventListener('click', () => setContactStatus(c.id, status));
+        return b;
+      }));
+      rows.append(el('tr', { 'data-status': c.status },
+        el('td', {}, fmt(c.at)),
+        person,
+        el('td', {}, phone),
+        el('td', {}, c.company ? el('span', {}, c.company.name, el('br'), el('span', { class: 'muted small' }, c.company.rut)) : el('span', { class: 'muted' }, '—')),
+        el('td', {}, c.host, c.score === null ? '' : el('span', { class: 'muted' }, ` · ${c.score}%`)),
+        el('td', {}, el('span', { class: `badge ${c.status}` }, STATUS_LABEL[c.status] || c.status)),
+        el('td', {}, actions),
+      ));
+    });
+    const pending = contacts.filter((c) => c.status === 'pending').length;
+    $('pending-badge').textContent = `${pending} ${pending === 1 ? 'pendiente' : 'pendientes'}`;
+    $('pending-badge').hidden = pending === 0;
+    $('contacts-empty').hidden = contacts.length > 0;
+  }
+
+  async function loadContacts() {
+    const res = await api('/api/admin/contacts');
+    contacts = res.contacts || [];
+    renderContacts();
+  }
+
   async function load() {
+    try { await loadContacts(); } catch (err) { setError('contacts-error', err.message); }
     setError('panel-error', '');
     try {
       data = await api('/api/admin/sites');
@@ -106,7 +161,9 @@
     if (callApi && token) { try { await api('/api/admin/logout', { method: 'POST', body: '{}' }); } catch (e) { /* ya cerrada */ } }
     store.clear();
     data = null;
+    contacts = [];
     $('rows').replaceChildren();
+    $('contact-rows').replaceChildren();
     $('password').value = '';
     show(false);
   }

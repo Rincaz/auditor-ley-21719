@@ -65,7 +65,47 @@ async function assertRequestAllowed(rawUrl, cache) {
   if (!(await cache.get(host))) throw new Error('BLOCKED_ADDRESS');
 }
 
-/** Devuelve { html, url, status, headers, setCookies } o null si no se pudo renderizar. */
+
+/**
+ * Se ejecuta DENTRO de la página: busca un aviso de cookies visible (también dentro de shadow DOM, donde se
+ * esconden muchos gestores de consentimiento). Devuelve { found, text } con el texto del aviso.
+ */
+function findCookieBanner() {
+  const NAME = /cookie|consent|gdpr|rgpd|ccpa|privacy|privacidad|onetrust|cmp/i;
+  const TEXT = /cookies?|consentimiento|consent/i;
+  const found = [];
+  let seen = 0;
+  const visible = (n) => {
+    const r = n.getBoundingClientRect();
+    if (r.width < 40 || r.height < 20) return false;
+    const st = getComputedStyle(n);
+    return st.display !== 'none' && st.visibility !== 'hidden' && Number(st.opacity) > 0;
+  };
+  const visit = (root) => {
+    for (const n of root.querySelectorAll('*')) {
+      if (++seen > 20000) return;
+      if (n.shadowRoot) visit(n.shadowRoot);
+      const tag = n.tagName;
+      if (tag === 'SCRIPT' || tag === 'STYLE' || tag === 'BODY' || tag === 'HTML') continue;
+      const label = `${n.id} ${typeof n.className === 'string' ? n.className : ''} ${n.getAttribute('aria-label') || ''} ${n.getAttribute('role') || ''}`;
+      const st = getComputedStyle(n);
+      const floating = st.position === 'fixed' || st.position === 'sticky';
+      const dialog = /dialog|alertdialog|region|banner/.test(n.getAttribute('role') || '') || tag === 'DIALOG';
+      if (!(NAME.test(label) || floating || dialog)) continue;
+      const text = (n.innerText || '').replace(/\s+/g, ' ').trim();
+      if (text.length < 15 || text.length > 3000 || !TEXT.test(text) || !visible(n)) continue;
+      if (/cookie|consent/i.test(label) || /(usamos|utilizamos|usa|utiliza|use|uses|we use).{0,40}cookies|cookies.{0,60}(acept|rechaz|accept|reject|prefer|config)/i.test(text)) {
+        found.push(text);
+        if (found.length >= 5) return;
+      }
+    }
+  };
+  visit(document);
+  found.sort((a, b) => a.length - b.length);
+  return { found: found.length > 0, text: (found[0] || '').slice(0, 1500) };
+}
+
+/** Devuelve { html, url, status, headers, setCookies, cookies, requests, banner } o null si no se pudo renderizar. */
 async function renderPage(startUrl, { timeoutMs = 20000 } = {}) {
   if (config.renderMode === 'off') return null;
   const pw = loadPlaywright();
@@ -95,16 +135,26 @@ async function renderPage(startUrl, { timeoutMs = 20000 } = {}) {
     });
 
     const page = await context.newPage();
+    const requests = [];
+    page.on('request', (r) => { if (requests.length < 500) requests.push(r.url()); });
     const response = await page.goto(startUrl.href, { waitUntil: 'domcontentloaded', timeout: timeoutMs });
     await page.waitForLoadState('networkidle', { timeout: 8000 }).catch(() => {});
+    // Muchos avisos de cookies aparecen un instante después de cargar: se les da tiempo antes de leer la página.
+    await page.waitForTimeout(1500);
     const headers = response ? await response.allHeaders() : {};
     const setCookie = headers['set-cookie'] ? String(headers['set-cookie']).split('\n') : [];
+    const banner = await page.evaluate(findCookieBanner).catch(() => ({ found: false, text: '' }));
+    // Cookies que el navegador realmente guardó (incluye las que crean los scripts). Solo se conservan sus marcas, nunca el valor.
+    const cookies = (await context.cookies().catch(() => [])).map((c) => ({ name: c.name, domain: c.domain, secure: c.secure, httpOnly: c.httpOnly }));
     return {
       html: await page.content(),
       url: new URL(page.url()),
       status: response ? response.status() : 0,
       headers,
       setCookies: setCookie,
+      cookies,
+      requests,
+      banner,
     };
   } catch (err) {
     log.warn('render_failed', { message: String(err.message).split('\n')[0] });

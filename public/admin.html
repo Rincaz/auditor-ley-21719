@@ -31,6 +31,21 @@
 
     <section id="panel-view" hidden>
       <ul class="admin-totals" id="totals"></ul>
+
+      <h2 class="admin-section-title">Solicitudes de contacto <span id="pending-badge" class="badge pending" hidden></span></h2>
+      <p class="muted small">Personas que pidieron ayuda para cumplir la ley al terminar su revisión. Llámalas o escríbeles y marca la solicitud como contactada.</p>
+      <p id="contacts-error" class="form-error" role="alert" hidden></p>
+      <div class="table-wrap">
+        <table class="admin-table">
+          <thead>
+            <tr><th>Fecha</th><th>Persona</th><th>Para llamar</th><th>Empresa</th><th>Sitio</th><th>Estado</th><th></th></tr>
+          </thead>
+          <tbody id="contact-rows"></tbody>
+        </table>
+      </div>
+      <p id="contacts-empty" class="muted" hidden>Todavía no hay solicitudes de contacto.</p>
+
+      <h2 class="admin-section-title">Sitios auditados</h2>
       <div class="admin-tools">
         <label class="field grow"><span>Buscar sitio, nombre o correo</span><input id="filter" type="search" placeholder="Escribe para filtrar la lista"></label>
         <button type="button" id="refresh" class="btn-ghost">Actualizar</button>

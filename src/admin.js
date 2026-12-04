@@ -86,6 +86,15 @@ class Sessions {
     if (token) this.map.delete(sha(token).toString('hex'));
   }
 
+  /** Cierra todas las sesiones cuyo `meta[key]` valga `value` (por ejemplo, las de un usuario al cambiar su contraseña). */
+  destroyWhere(key, value) {
+    let n = 0;
+    for (const [id, s] of this.map) {
+      if (s.meta && s.meta[key] === value) { this.map.delete(id); n += 1; }
+    }
+    return n;
+  }
+
   sweep(now = Date.now()) {
     for (const [id, s] of this.map) {
       if (now - s.seen > IDLE_MS || now - s.created > ABSOLUTE_MS) this.map.delete(id);

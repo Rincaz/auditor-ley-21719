@@ -27,7 +27,7 @@ OPERATOR_NAME="Razón Social SpA" OPERATOR_RUT="76.123.456-7" \
 OPERATOR_ADDRESS="Calle 123, Santiago" OPERATOR_EMAIL="privacidad@tudominio.cl" \
 node src/server.js              # http://localhost:3000
 
-node test/run.js                # 43 pruebas (incluye prueba E2E con Playwright)
+node test/run.js                # 53 pruebas (incluye prueba E2E con Playwright)
 # Con Playwright global: NODE_PATH=$(npm root -g) node test/run.js
 ```
 
@@ -58,6 +58,8 @@ Se leen del entorno o de un archivo `.env` (ver `.env.example`; `.env` está en 
 | `ADMIN_USER`, `ADMIN_PASSWORD_HASH` | vacío | Acceso a `/admin` (se completan con `node scripts/admin-password.js`) |
 | `ADMIN_TOKEN` | vacío | Activa los endpoints de acceso/borrado de consultas (ver abajo). Sin él, responden 404 |
 | `POLICY_DATE` | fecha de esta versión | Fecha mostrada en la política de privacidad |
+| `AUDIT_VISITOR_DAILY` | `5` | Revisiones por día sin cuenta (por IP, solo en memoria) |
+| `AUDIT_USER_DAILY` | `15` | Revisiones por día con cuenta. Los administradores no tienen tope |
 | `AUDIT_ALLOW_PRIVATE` | `0` | **Solo pruebas.** Permite auditar `localhost`/redes privadas. Nunca en producción |
 
 ## Registro y espera de 5 horas
@@ -94,6 +96,24 @@ curl -X POST localhost:3000/api/admin/consultas/delete -H "Authorization: Bearer
 - `data/users.json` va cifrado (AES-256-GCM); contraseñas con scrypt y códigos con hash salado. Límites de envío: 6/h por IP y 4/h por teléfono.
 - Sin credenciales de Twilio, el código se imprime en la consola del servidor (solo desarrollo).
 
+### Recuperar la contraseña
+«¿Olvidaste tu contraseña?» pide el correo y envía un código de 6 dígitos por SMS al celular registrado. La respuesta es la misma exista o no la cuenta (no revela qué correos están registrados). Con el código se elige una contraseña nueva; el código sirve una sola vez, y al cambiarla se cierran todas las sesiones abiertas de esa cuenta.
+
+### Niveles de acceso
+El nivel lo decide siempre el servidor; lo que no corresponde nunca sale en la respuesta:
+
+| Nivel | Qué ve |
+|---|---|
+| Visitante | Solo el porcentaje (5 revisiones por día) |
+| Cuenta básica (sin datos de empresa) | Qué criterios cumple y cuáles no, **sin explicaciones**, sin PDF ni correo (15 revisiones por día) |
+| Cuenta con empresa | Detalle completo, informe PDF y envío por correo |
+| Administrador | Todo, sin tope |
+
+En **Mi empresa** se guardan el RUT (validado con su dígito verificador), el nombre de la empresa y un contacto (persona, correo, teléfono), con casilla de consentimiento. Se cifran con el resto de `data/` y se borran con la cuenta.
+
+### Solicitud de contacto
+Al terminar una revisión con puntos pendientes se pregunta: «¿Quieres que te contactemos para ayudarte a cumplir los requisitos?». Con consentimiento expreso, la solicitud queda en `data/contactos.json` (cifrado) y aparece en **/admin → Solicitudes de contacto**, con enlace para llamar, correo, empresa y sitio. El administrador la marca como pendiente, contactada o cerrada. Entra en el derecho de acceso y de supresión.
+
 ## Informe por correo
 
 Los usuarios registrados ven el botón **Enviar informe por correo**: el PDF se genera en el servidor y se envía **solo al correo de la cuenta** (nunca a otra dirección). Máximo 5 envíos por hora y 30 s de espera entre envíos.
@@ -101,6 +121,7 @@ Los usuarios registrados ven el botón **Enviar informe por correo**: el PDF se 
 Con Gmail: activa la verificación en dos pasos, crea una *contraseña de aplicación* y completa `SMTP_USER` (tu Gmail) y `SMTP_PASS` en `.env`. Sin esos datos el envío se simula en desarrollo. El cliente SMTP es propio (sin dependencias) y usa TLS; ni el destinatario ni el contenido se guardan en los logs.
 
 ## Auditoría de JavaScript siempre activa
+Además del HTML, el navegador real aporta lo que solo se ve al ejecutar la página: las **cookies que quedan guardadas** (incluidas las que crean los scripts; nunca se guarda su valor), los **pedidos de red** (seguimiento que se activa antes del permiso) y el **aviso de cookies visible**, aunque aparezca con retraso o dentro de un shadow DOM.
 
 Con `RENDER_JS=always` cada revisión se renderiza con Chromium. Al iniciar, el servidor ejecuta internamente `npm install playwright` y `npx playwright install chromium` si faltan, y vigila el navegador cada 60 s para relanzarlo si se cae. Estado en `/api/health`.
 
@@ -152,7 +173,7 @@ src/net.js        Cliente HTTP con protección SSRF (IP validada al conectar y e
 src/render.js     Navegador real opcional, con validación de cada petición
 src/html.js       Lector de HTML liviano
 public/           Interfaz, política de privacidad y generador de PDF
-test/run.js       43 pruebas: puntajes, registro, espera, contacto, TLS, navegador, SSRF, PDF, autoauditoría, formulario y E2E con Playwright
+test/run.js       53 pruebas: puntajes, registro, espera, contacto, TLS, navegador, SSRF, PDF, autoauditoría, formulario y E2E con Playwright
 ```
 
 ## Cómo se calcula el porcentaje

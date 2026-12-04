@@ -17,7 +17,7 @@
   };
   const memory = {};
 
-  const state = { role: null, name: '', ready: false };
+  const state = { role: null, name: '', hasCompany: false, ready: false };
   const listeners = [];
 
   const token = () => (state.role === 'admin' ? store.get(ADMIN_KEY) : state.role === 'user' ? store.get(USER_KEY) : null);
@@ -48,6 +48,7 @@
     store.set(data.role === 'admin' ? ADMIN_KEY : USER_KEY, data.token);
     state.role = data.role;
     state.name = data.role === 'admin' ? 'Administrador' : (data.user && data.user.name) || '';
+    state.hasCompany = Boolean(data.user && data.user.hasCompany);
     emit();
   }
 
@@ -56,6 +57,7 @@
     store.del(ADMIN_KEY);
     state.role = null;
     state.name = '';
+    state.hasCompany = false;
     emit();
   }
 
@@ -68,6 +70,7 @@
           const me = await res.json();
           state.role = me.role;
           state.name = me.name || '';
+          state.hasCompany = Boolean(me.hasCompany);
         } else {
           store.del(USER_KEY);
           store.del(ADMIN_KEY);
@@ -86,7 +89,7 @@
   /* ---------------- ventana ---------------- */
 
   const dialog = $('auth-dialog');
-  const views = { login: $('login-form'), register: $('register-form'), code: $('code-form') };
+  const views = { login: $('login-form'), register: $('register-form'), code: $('code-form'), forgot: $('forgot-form'), reset: $('reset-form') };
   const tabs = { login: $('tab-login'), register: $('tab-register') };
   let challenge = null; // { challengeId, phoneHint }
   let resendTimer = null;
@@ -100,12 +103,14 @@
   function show(view) {
     Object.entries(views).forEach(([k, form]) => { form.hidden = k !== view; });
     const isCode = view === 'code';
-    $('auth-tabs').hidden = isCode;
+    const isRecovery = view === 'forgot' || view === 'reset';
+    $('auth-tabs').hidden = isCode || isRecovery;
     Object.entries(tabs).forEach(([k, t]) => t.setAttribute('aria-selected', String(k === view)));
-    $('auth-title').textContent = isCode ? 'Verifica tu celular' : view === 'register' ? 'Crea tu cuenta' : 'Inicia sesión';
-    ['login-error', 'register-error', 'code-error'].forEach((id) => setError(id, ''));
+    $('auth-title').textContent = isCode ? 'Verifica tu celular' : isRecovery ? 'Recupera tu contraseña' : view === 'register' ? 'Crea tu cuenta' : 'Inicia sesión';
+    ['login-error', 'register-error', 'code-error', 'forgot-error', 'reset-error'].forEach((id) => setError(id, ''));
+    if (view !== 'login') { $('login-info').hidden = true; $('login-info').textContent = ''; }
     const first = views[view].querySelector('input:not([type=checkbox])');
-    if (first) setTimeout(() => first.focus(), 30);
+    if (first) first.focus(); // enseguida: un retardo pisaba lo que la persona (o una prueba) ya estaba escribiendo
   }
 
   function open(view = 'login') {
@@ -117,8 +122,7 @@
     if (dialog.open) dialog.close();
   }
 
-  function startCountdown(seconds = 60) {
-    const btn = $('code-resend');
+  function startCountdown(seconds = 60, btn = $('code-resend')) {
     clearInterval(resendTimer);
     let left = seconds;
     btn.disabled = true;
@@ -206,6 +210,54 @@
     }
   });
 
+  /* Recuperar contraseña: correo -> código por SMS -> contraseña nueva */
+  $('login-forgot').addEventListener('click', () => { $('forgot-id').value = $('login-id').value.includes('@') ? $('login-id').value.trim() : ''; show('forgot'); });
+  $('forgot-back').addEventListener('click', () => show('login'));
+  $('reset-back').addEventListener('click', () => { challenge = null; clearInterval(resendTimer); show('login'); });
+
+  $('forgot-form').addEventListener('submit', (event) => {
+    event.preventDefault();
+    const identifier = $('forgot-id').value.trim();
+    if (!EMAIL.test(identifier)) return setError('forgot-error', 'Escribe un correo electrónico válido.');
+    return submit(views.forgot, 'forgot-error', $('forgot-submit'), async () => {
+      challenge = await post('/api/auth/forgot', { identifier });
+      $('reset-help').textContent = `Si existe una cuenta con ese correo, enviamos un código de 6 dígitos por SMS a ${challenge.phoneHint}. Vence en 5 minutos.`;
+      $('reset-code').value = '';
+      $('reset-password').value = '';
+      show('reset');
+      startCountdown(60, $('reset-resend'));
+    });
+  });
+
+  $('reset-form').addEventListener('submit', (event) => {
+    event.preventDefault();
+    const code = $('reset-code').value.replace(/\D/g, '');
+    const password = $('reset-password').value;
+    if (code.length !== 6) return setError('reset-error', 'Escribe los 6 dígitos del código.');
+    if (password.length < 10 || !/[a-zA-Z]/.test(password) || !/\d/.test(password)) {
+      return setError('reset-error', 'La contraseña debe tener al menos 10 caracteres, con letras y números.');
+    }
+    return submit(views.reset, 'reset-error', $('reset-submit'), async () => {
+      await post('/api/auth/reset', { challengeId: challenge.challengeId, code, password });
+      $('reset-password').value = '';
+      challenge = null;
+      clearInterval(resendTimer);
+      show('login');
+      $('login-info').textContent = 'Listo: cambiaste tu contraseña. Inicia sesión con la nueva.';
+      $('login-info').hidden = false;
+    });
+  });
+
+  $('reset-resend').addEventListener('click', async () => {
+    setError('reset-error', '');
+    try {
+      await post('/api/auth/resend', { challengeId: challenge.challengeId });
+      startCountdown(60, $('reset-resend'));
+    } catch (err) {
+      setError('reset-error', err.message);
+    }
+  });
+
   $('code-back').addEventListener('click', () => { challenge = null; clearInterval(resendTimer); show('login'); });
   tabs.login.addEventListener('click', () => show('login'));
   tabs.register.addEventListener('click', () => show('register'));
@@ -214,8 +266,50 @@
   dialog.addEventListener('click', (event) => { if (event.target === dialog) close(); });
   dialog.addEventListener('close', () => clearInterval(resendTimer));
 
+  /* ---------------- datos de la empresa ---------------- */
+
+  const companyDialog = $('company-dialog');
+  const companyFields = { rut: 'co-rut', name: 'co-name', contactName: 'co-contact-name', contactEmail: 'co-contact-email', contactPhone: 'co-contact-phone' };
+
+  async function openCompany() {
+    if (state.role !== 'user') return;
+    setError('company-error', '');
+    $('company-ok').hidden = true;
+    let saved = null;
+    try {
+      const res = await fetch('/api/auth/company', { headers: { Authorization: `Bearer ${token()}` } });
+      if (res.ok) saved = (await res.json()).company;
+    } catch (e) { /* se abre vacío */ }
+    Object.entries(companyFields).forEach(([key, id]) => { $(id).value = (saved && saved[key]) || ''; });
+    $('co-consent').checked = false;
+    if (!saved) $('co-contact-name').value = state.name || '';
+    if (!companyDialog.open) companyDialog.showModal();
+    $('co-rut').focus();
+  }
+
+  $('company-form').addEventListener('submit', (event) => {
+    event.preventDefault();
+    const body = Object.fromEntries(Object.entries(companyFields).map(([key, id]) => [key, $(id).value.trim()]));
+    if (!body.rut) return setError('company-error', 'Escribe el RUT de la empresa.');
+    if (body.name.length < 2) return setError('company-error', 'Escribe el nombre de la empresa.');
+    if (body.contactName.length < 2) return setError('company-error', 'Escribe la persona de contacto.');
+    if (!EMAIL.test(body.contactEmail)) return setError('company-error', 'Escribe un correo de contacto válido.');
+    if (!body.contactPhone) return setError('company-error', 'Escribe un teléfono de contacto.');
+    if (!$('co-consent').checked) return setError('company-error', 'Debes aceptar el tratamiento de los datos de tu empresa para guardarlos.');
+    body.consent = true;
+    return submit($('company-form'), 'company-error', $('company-submit'), async () => {
+      await post('/api/auth/company', body);
+      state.hasCompany = true;
+      emit();
+      companyDialog.close();
+    });
+  });
+  $('company-close').addEventListener('click', () => companyDialog.close());
+  companyDialog.addEventListener('click', (event) => { if (event.target === companyDialog) companyDialog.close(); });
+
   window.Auth = {
     state,
+    openCompany,
     token,
     open,
     close,
