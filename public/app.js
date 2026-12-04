@@ -138,6 +138,37 @@
     });
   }
 
+  // Muestra la ruta de una dirección (/contacto) en vez de la dirección completa.
+  function shortWhere(w) {
+    try { const u = new URL(w); return `${u.pathname}${u.search}` || '/'; } catch { return String(w); }
+  }
+
+  /* Páginas del sitio que se revisaron y qué se vio en cada una. Solo las cuentas completas reciben este detalle. */
+  function renderPages(data) {
+    const box = $('pages-review');
+    box.replaceChildren();
+    const pages = data.pages || [];
+    if (!pages.length || data.locked) { box.hidden = true; return; }
+    const rows = pages.map((p) => el(
+      'tr',
+      {},
+      el('td', {}, p.path),
+      el('td', {}, String(p.forms)),
+      el('td', {}, p.trackers.length ? p.trackers.join(', ') : '—'),
+      el('td', {}, p.banner ? 'Sí' : 'No'),
+    ));
+    box.append(
+      el('summary', {}, `Páginas revisadas (${pages.length})`),
+      el(
+        'table',
+        { class: 'pages-table' },
+        el('thead', {}, el('tr', {}, ...['Página', 'Formularios', 'Seguimiento', 'Aviso de cookies'].map((h) => el('th', { scope: 'col' }, h)))),
+        el('tbody', {}, ...rows),
+      ),
+    );
+    box.hidden = false;
+  }
+
   function renderCategories(data) {
     if (data.locked) return renderLockedCategories(data);
     const root = $('categories');
@@ -160,7 +191,13 @@
           'div',
           { class: `item ${item.status}` },
           el('div', { class: 'icon', 'aria-hidden': 'true' }, st.icon),
-          el('div', {}, el('h5', {}, item.title, el('span', { class: 'tag' }, st.tag)), item.detailLocked ? [] : el('p', {}, item.detail)),
+          el(
+            'div',
+            {},
+            el('h5', {}, item.title, el('span', { class: 'tag' }, st.tag)),
+            item.detailLocked ? [] : el('p', {}, item.detail),
+            !item.detailLocked && item.evidence && item.evidence.length ? el('p', { class: 'evidence' }, `Dónde: ${item.evidence.map(shortWhere).join(', ')}`) : [],
+          ),
         );
       });
       const block = el('section', { class: 'category', 'data-issues': String(cat.items.filter((i) => i.status === 'fail' || i.status === 'partial').length) }, head, ...items);
@@ -232,6 +269,7 @@
     const notes = $('notes');
     notes.replaceChildren(...data.notes.map((n) => el('p', {}, n)));
     notes.hidden = data.notes.length === 0;
+    renderPages(data);
 
     renderCategories(data);
     $('only-issues').checked = false;

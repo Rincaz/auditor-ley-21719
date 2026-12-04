@@ -9,8 +9,10 @@ const { parse, text } = require('./html');
 const { Registry } = require('./registry');
 const render = require('./render');
 const {
-  extractSignals, detectTrackers, detectConsentManager, findPolicyLinks, runChecks, summarize,
+  extractSignals, detectTrackers, detectConsentManager, findPolicyLinks, mergeSignals, mergeTrackers, isPolicyText,
+  runChecks, summarize, norm,
 } = require('./analyzer');
+const { discoverPages, sameSite, keyOf } = require('./crawl');
 
 const LAW = { name: 'Ley N° 21.719', effectiveDate: '1 de diciembre de 2026' };
 const HOUR = 3600 * 1000;
@@ -75,23 +77,125 @@ async function loadHome(input) {
   }
 }
 
-async function loadPolicies(links) {
+/**
+ * Lee las políticas. Si una página abre pero su texto no aparece en el HTML (se arma con JavaScript),
+ * se intenta de nuevo con el navegador real (máximo 2 veces por revisión).
+ */
+async function loadPolicies(links, budget = { renders: 2 }) {
   const fetched = [];
   for (const link of links) {
     try {
-      const { res } = await fetchWithCert(new URL(link.href), { timeoutMs: 10000 });
+      const url = new URL(link.href);
+      const { res } = await fetchWithCert(url, { timeoutMs: 10000 });
       if (res.status >= 400) {
         fetched.push({ href: link.href, ok: false, text: '', reason: `HTTP ${res.status}` });
         continue;
       }
       assertHtml(res);
-      fetched.push({ href: link.href, ok: true, text: text(parse(decodeBody(res))), reason: null });
+      let body = text(parse(decodeBody(res)));
+      if (!isPolicyText(body) && budget.renders > 0 && (config.renderMode === 'always' || body.length < 300)) {
+        budget.renders -= 1;
+        const page = await render.renderPage(res.url);
+        if (page && page.status < 400) {
+          const t = text(parse(page.html));
+          if (t.length > body.length) body = t;
+        }
+      }
+      fetched.push({ href: link.href, ok: true, text: body, reason: null });
     } catch (err) {
       fetched.push({ href: link.href, ok: false, text: '', reason: toAuditError(err).code });
     }
   }
   return fetched;
 }
+
+// Rutas habituales de la política cuando el sitio no la enlaza (o no se vio el enlace).
+const POLICY_PROBES = [
+  '/politica-de-privacidad', '/politica-privacidad', '/privacidad', '/politicas-de-privacidad',
+  '/aviso-de-privacidad', '/proteccion-de-datos', '/privacy-policy', '/privacy', '/politica-de-cookies',
+];
+
+/** Busca una política en rutas conocidas. Solo vale si el texto trata de datos personales y no es la misma página de siempre. */
+async function probePolicies(base, hints, seenTexts) {
+  const urls = [...new Set([...hints, ...POLICY_PROBES.map((p) => new URL(p, base).href)])].slice(0, 12);
+  const found = [];
+  for (let i = 0; i < urls.length && found.length < 2; i += 3) {
+    const batch = await Promise.all(urls.slice(i, i + 3).map(async (href) => {
+      try {
+        const { res } = await fetchWithCert(new URL(href), { timeoutMs: 6000 });
+        if (res.status >= 400 || !isHtmlResponse(res)) return null;
+        const body = text(parse(decodeBody(res)));
+        if (!isPolicyText(body) || seenTexts.has(norm(body).slice(0, 1500))) return null;
+        return { href, text: body };
+      } catch {
+        return null;
+      }
+    }));
+    batch.filter(Boolean).forEach((f) => { if (found.length < 2 && !found.some((x) => norm(x.text).slice(0, 300) === norm(f.text).slice(0, 300))) found.push(f); });
+  }
+  return found;
+}
+
+/** Lee un texto del sitio (sitemap, robots) o devuelve null. Nunca falla la revisión. */
+async function fetchText(url) {
+  try {
+    const { res } = await fetchWithCert(url, { timeoutMs: 6000, maxBytes: 1536 * 1024 });
+    if (res.status >= 400) return null;
+    return res.body.toString('utf8');
+  } catch {
+    return null;
+  }
+}
+
+/** Carga otra página del sitio (HTML y, si corresponde, con el navegador real). Devuelve null si no sirve. */
+async function loadExtraPage(candidate, home, state) {
+  try {
+    const { res } = await fetchWithCert(candidate.url, { timeoutMs: 10000 });
+    if (res.status >= 400 || !isHtmlResponse(res) || !sameSite(res.url, home)) return null;
+    let html = decodeBody(res);
+    let signals = extractSignals(html, res.url.href);
+    let live = null;
+    let rendered = false;
+    let { headers } = res;
+    let setCookies = Array.isArray(res.headers['set-cookie']) ? res.headers['set-cookie'] : [];
+    if ((config.renderMode === 'always' || signals.spa) && state.renders < config.crawl.render) {
+      state.renders += 1;
+      const page = await render.renderPage(res.url);
+      if (page && page.status < 400 && sameSite(page.url, home)) {
+        html = page.html;
+        signals = extractSignals(html, page.url.href);
+        live = { cookies: page.cookies, requests: page.requests, banner: page.banner };
+        headers = page.headers;
+        setCookies = page.setCookies;
+        rendered = true;
+      }
+    }
+    return { path: candidate.path, url: res.url, status: res.status, signals, live, headers, setCookies, rendered, truncated: res.truncated };
+  } catch {
+    return null;
+  }
+}
+
+/** Revisa varias páginas a la vez (sin pasar de `concurrency`) y se detiene al agotar el tiempo del rastreo. */
+async function loadExtraPages(picks, home, deadline) {
+  const state = { renders: 0 };
+  const out = new Array(picks.length).fill(null);
+  let next = 0;
+  const worker = async () => {
+    while (next < picks.length && Date.now() < deadline) {
+      const i = next;
+      next += 1;
+      out[i] = await loadExtraPage(picks[i], home, state);
+    }
+  };
+  await Promise.all(Array.from({ length: config.crawl.concurrency }, worker));
+  return out;
+}
+
+const uniqueByName = (list, keyFn) => {
+  const seen = new Set();
+  return list.filter((x) => { const k = keyFn(x); if (seen.has(k)) return false; seen.add(k); return true; });
+};
 
 /** ¿La versión http:// del sitio redirige a https://? */
 async function probeHttpRedirect(finalUrl) {
@@ -153,21 +257,81 @@ async function analyze(input) {
     }
   }
 
-  const trackers = detectTrackers(signals, live || {});
-  const cmp = detectConsentManager(signals, live || {});
-  const policyLinks = findPolicyLinks(signals);
-  const [fetched, httpRedirect] = await Promise.all([loadPolicies(policyLinks), probeHttpRedirect(finalUrl)]);
+  // ---- Otras páginas del sitio (landings, contacto, formularios…) ----
+  const homePage = { path: '/', url: finalUrl, status: home.status, signals, live, headers, setCookies, rendered, truncated: home.truncated };
+  const pages = [homePage];
+  const seenTexts = new Set([norm(signals.bodyText).slice(0, 1500)]);
+  const seenKeys = new Set([keyOf(finalUrl)]);
+  let discovered = 0;
+  let fromSitemap = 0;
+  let legalHints = [];
+  const crawlLimit = config.crawl.pages;
+  if (crawlLimit > 1) {
+    const deadline = started + config.crawl.budgetMs;
+    const found = await discoverPages({ homeUrl: finalUrl, links: signals.links, fetchText, limit: crawlLimit });
+    ({ discovered, fromSitemap } = found);
+    legalHints = found.legal;
+    const policyKeys = new Set(findPolicyLinks(signals).map((l) => { try { return keyOf(new URL(l.href)); } catch { return ''; } }));
+    const picks = found.pages.filter((c) => !policyKeys.has(keyOf(c.url)));
+    const loaded = await loadExtraPages(picks, finalUrl, deadline);
+    loaded.filter(Boolean).forEach((pg) => {
+      const textKey = norm(pg.signals.bodyText).slice(0, 1500);
+      const urlKey = keyOf(pg.url);
+      // Muchos sitios entregan la misma página (o su portada) para direcciones que no existen: no se cuentan dos veces.
+      if (seenTexts.has(textKey) || seenKeys.has(urlKey)) return;
+      seenTexts.add(textKey);
+      seenKeys.add(urlKey);
+      pages.push(pg);
+    });
+  }
+
+  const merged = mergeSignals(pages.map((p) => ({ path: p.path, signals: p.signals })));
+  const perPageTrackers = pages.map((p) => ({ path: p.path, trackers: detectTrackers(p.signals, p.live || {}) }));
+  const trackers = mergeTrackers(perPageTrackers);
+  const cmpPer = pages.map((p) => detectConsentManager(p.signals, p.live || {}));
+  const cmp = {
+    present: cmpPer.some((c) => c.present),
+    staticBanner: cmpPer.some((c) => c.staticBanner),
+    liveText: cmpPer.map((c) => c.liveText).filter(Boolean).join(' '),
+  };
+  const pageInfo = pages.map((p, i) => ({ path: p.path, trackers: perPageTrackers[i].trackers.map((t) => t.name), cmp: cmpPer[i].present }));
+
+  // Cookies y observaciones del navegador de todas las páginas, sin repetir.
+  const allSetCookies = uniqueByName(pages.flatMap((p) => p.setCookies || []), (c) => String(c).split('=')[0]);
+  const anyLive = pages.some((p) => p.live);
+  const mergedLive = anyLive
+    ? {
+        cookies: uniqueByName(pages.flatMap((p) => (p.live ? p.live.cookies : [])), (c) => `${c.name}|${c.domain}`),
+        requests: uniqueByName(pages.flatMap((p) => (p.live ? p.live.requests : [])), (u) => u).slice(0, 800),
+        banner: { found: pages.some((p) => p.live && p.live.banner && p.live.banner.found), text: pages.map((p) => (p.live && p.live.banner ? p.live.banner.text : '')).filter(Boolean).join(' ') },
+      }
+    : null;
+
+  // ---- Política de privacidad ----
+  let policyLinks = findPolicyLinks(merged);
+  let fetched = await loadPolicies(policyLinks);
+  let unlinked = false;
+  if (!policyLinks.length) {
+    const probed = await probePolicies(finalUrl, legalHints, seenTexts);
+    if (probed.length) {
+      unlinked = true;
+      policyLinks = probed.map((f) => ({ href: f.href, text: '', textNorm: '', hrefNorm: '', score: 0 }));
+      fetched = probed.map((f) => ({ href: f.href, ok: true, text: f.text, reason: null }));
+    }
+  }
+  const httpRedirect = await probeHttpRedirect(finalUrl);
 
   const checks = runChecks({
     isHttps: finalUrl.protocol === 'https:',
     tlsInvalid,
     headers,
-    setCookies,
-    signals,
+    setCookies: allSetCookies,
+    signals: merged,
     trackers,
     cmp,
-    live: live || undefined,
-    policy: { links: policyLinks, fetched },
+    live: mergedLive || undefined,
+    pageInfo,
+    policy: { links: policyLinks, fetched, unlinked },
     httpRedirect,
   });
   const summary = summarize(checks);
@@ -185,11 +349,21 @@ async function analyze(input) {
     notes.push('Esta página carga gran parte de su contenido con JavaScript. La revisión lee el contenido inicial del sitio, por lo que algunos resultados podrían estar incompletos.');
   }
   if (home.truncated) notes.push('La página es muy extensa: se revisó solo la primera parte.');
+  if (crawlLimit > 1) {
+    if (pages.length > 1) {
+      notes.push(`Se revisaron ${pages.length} páginas del sitio (la portada y ${pages.length - 1} más), no solo la principal.`);
+      if (discovered > pages.length - 1) {
+        notes.push(`El sitio tiene más páginas de las que se revisaron (encontramos al menos ${discovered + 1}). Se eligieron las más probables de pedir datos o usar seguimiento; el máximo por revisión es ${crawlLimit}.`);
+      }
+    } else {
+      notes.push('No encontramos otras páginas internas para revisar; el resultado corresponde a la portada.');
+    }
+  }
   if (summary.coverage < 100) {
     notes.push(`No todos los puntos se pudieron evaluar en este sitio. El porcentaje se calculó sobre el ${summary.coverage}% de los criterios aplicables.`);
   }
 
-  log.info('audit_done', { host: finalUrl.hostname, score: summary.score, rendered, ms: Date.now() - started });
+  log.info('audit_done', { host: finalUrl.hostname, score: summary.score, rendered, pages: pages.length, ms: Date.now() - started });
 
   return {
     input: String(input).trim(),
@@ -200,6 +374,15 @@ async function analyze(input) {
     ...summary,
     policyUrl: fetched.find((p) => p.ok)?.href || null,
     rendered,
+    crawl: { analyzed: pages.length, discovered: discovered + 1, limit: crawlLimit, sitemap: fromSitemap > 0 },
+    pages: pages.map((p, i) => ({
+      path: p.path,
+      url: p.url.href,
+      rendered: p.rendered,
+      forms: p.signals.forms.filter((f) => f.kind !== 'login').length,
+      trackers: perPageTrackers[i].trackers.map((t) => t.name),
+      banner: cmpPer[i].present,
+    })),
     notes,
   };
 }

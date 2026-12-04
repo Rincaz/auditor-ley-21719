@@ -202,7 +202,7 @@ test('contenido mixto y política ilegible se tratan correctamente', () => {
 });
 
 test('derechos parciales y puntaje sin puntos aplicables excluidos', () => {
-  const policy = 'Política. Puede ejercer su derecho de acceso y de rectificación escribiendo a datos@sitio.cl. ' + 'x '.repeat(300);
+  const policy = 'Política. Puede ejercer su derecho de acceso y de rectificación sobre sus datos personales escribiendo a datos@sitio.cl. ' + 'x '.repeat(300);
   const checks = runChecks(ctxFor('<html><body>hola</body></html>', {
     policy: { links: [{ text: 'Privacidad', href: 'https://sitio.cl/p' }], fetched: [{ href: 'https://sitio.cl/p', ok: true, text: policy }] },
   }));
@@ -1800,4 +1800,104 @@ test('interfaz (Playwright): recuperar la contraseña con el código por SMS', {
     assert.match(await page.textContent('#login-info'), /cambiaste tu contraseña/i);
     assert.equal((await t.api('/api/auth/login', { identifier: 'rita.ui@correo.cl', password: 'clave-nueva-2026x' })).status, 200);
   } finally { await browser.close(); t.srv.child.kill(); }
+});
+
+/* ------------------------- precisión: varias páginas ------------------------- */
+
+const byIdOf = (r) => Object.fromEntries(r.categories.flatMap((c) => c.items).map((i) => [i.id, i]));
+const FILLER = 'Contenido de la página para que no se confunda con una página vacía. '.repeat(8);
+
+test('rastreo: encuentra fallas en otras páginas (landing y contacto) y dice dónde están', async () => {
+  const site = await startSite((req, res) => {
+    if (req.url === '/privacidad') return html(res, PRIVACY_FULL);
+    if (req.url === '/contacto') {
+      return html(res, `<html><body><h1>Contacto</h1><p>${FILLER}</p>
+        <form action="/enviar"><input name="nombre"><input type="email" name="email"><button>Enviar</button></form></body></html>`);
+    }
+    if (req.url === '/promo-verano') {
+      return html(res, `<html><head><script async src="https://www.googletagmanager.com/gtag/js?id=G-9999"></script></head>
+        <body><h1>Promo verano</h1><p>${FILLER}</p>
+        <form action="/promo"><input type="email" name="correo"><label><input type="checkbox" name="newsletter" checked> Quiero recibir ofertas</label><button>Quiero</button></form></body></html>`);
+    }
+    return html(res, `<html><body><h1>Inicio</h1><p>${FILLER}</p><nav><a href="/contacto">Contacto</a> <a href="/promo-verano">Promo</a> <a href="/privacidad">Política de privacidad</a></nav></body></html>`);
+  });
+  try {
+    const r = await runAudit(site.url, { registry: tmpRegistry(0) });
+    const by = byIdOf(r);
+    assert.ok(r.crawl.analyzed >= 3, `páginas revisadas: ${r.crawl.analyzed}`);
+    assert.ok(r.pages.some((p) => p.path === '/contacto') && r.pages.some((p) => p.path === '/promo-verano'));
+    assert.notEqual(by.forms_checkbox.status, 'ok', 'los formularios de las otras páginas sí cuentan');
+    assert.ok(by.forms_checkbox.evidence.includes('/contacto'), 'indica en qué página está la falla');
+    assert.equal(by.forms_prechecked.status, 'fail');
+    assert.ok(by.forms_prechecked.evidence.includes('/promo-verano'));
+    assert.equal(by.trackers_before.status, 'fail', 'seguimiento que solo está en la landing');
+    assert.ok(by.trackers_before.evidence.includes('/promo-verano'));
+    assert.ok(r.notes.some((n) => /Se revisaron \d+ páginas/.test(n)));
+  } finally { site.server.close(); }
+});
+
+test('rastreo: una página que responde lo mismo para cualquier dirección no se cuenta dos veces', async () => {
+  const site = await startSite((req, res) => html(res, `<html><body><h1>Inicio</h1><p>${FILLER}</p><a href="/a">A</a> <a href="/b">B</a> <a href="/contacto">Contacto</a></body></html>`));
+  try {
+    const r = await runAudit(site.url, { registry: tmpRegistry(0) });
+    assert.equal(r.crawl.analyzed, 1, 'todas las rutas devuelven la misma página');
+  } finally { site.server.close(); }
+});
+
+test('rastreo: usa el sitemap para llegar a landings que la portada no enlaza', async () => {
+  let base = '';
+  const site = await startSite((req, res) => {
+    if (req.url === '/sitemap.xml') {
+      res.writeHead(200, { 'Content-Type': 'application/xml' });
+      return res.end(`<?xml version="1.0"?><urlset><url><loc>${base}/landing-cotiza</loc></url></urlset>`);
+    }
+    if (req.url === '/landing-cotiza') {
+      return html(res, `<html><body><h1>Cotiza</h1><p>${FILLER}</p><form><input type="email" name="email"><button>Cotizar</button></form></body></html>`);
+    }
+    return html(res, `<html><body><h1>Inicio</h1><p>${FILLER}</p></body></html>`);
+  });
+  base = site.url;
+  try {
+    const r = await runAudit(site.url, { registry: tmpRegistry(0) });
+    assert.ok(r.pages.some((p) => p.path === '/landing-cotiza'), 'la landing sale del sitemap');
+    assert.equal(r.crawl.sitemap, true);
+    assert.equal(byIdOf(r).forms_checkbox.status, 'fail');
+  } finally { site.server.close(); }
+});
+
+test('políticas: si no hay enlace pero la página existe se reconoce, y una página vacía no cuenta como política', async () => {
+  const withPolicy = await startSite((req, res) => {
+    if (req.url === '/politica-de-privacidad') return html(res, PRIVACY_FULL);
+    return html(res, `<html><body><h1>Hola</h1><p>${FILLER}</p></body></html>`);
+  });
+  const without = await startSite((req, res) => html(res, `<html><body><h1>Hola</h1><p>${FILLER}</p></body></html>`));
+  try {
+    const a = byIdOf(await runAudit(withPolicy.url, { registry: tmpRegistry(0) }));
+    assert.equal(a.policy_link.status, 'partial', 'existe pero no está enlazada');
+    assert.equal(a.rights_listed.status, 'ok', 'igual se lee su contenido');
+    const b = byIdOf(await runAudit(without.url, { registry: tmpRegistry(0) }));
+    assert.equal(b.policy_link.status, 'fail', 'una página cualquiera con código 200 no es una política');
+  } finally { withPolicy.server.close(); without.server.close(); }
+});
+
+test('formularios: el inicio de sesión no exige casilla y se detectan campos sin <form>', () => {
+  const login = extractSignals('<html><body><form action="/login"><input type="email" name="email"><input type="password" name="clave"><button>Ingresar</button></form></body></html>', 'https://s.cl/');
+  assert.equal(login.forms.length, 1);
+  assert.equal(login.forms[0].kind, 'login');
+  const signup = extractSignals('<html><body><form action="/registro"><input name="nombre"><input type="email" name="email"><input type="password" name="clave"><button>Crear cuenta</button></form></body></html>', 'https://s.cl/');
+  assert.equal(signup.forms[0].kind, 'data');
+  const orphan = extractSignals('<html><body><div class="suscribete"><input type="email" placeholder="Tu correo"><button>Suscribirme</button></div></body></html>', 'https://s.cl/');
+  assert.equal(orphan.forms.length, 1, 'campos sin <form> se agrupan como formulario');
+  assert.equal(orphan.forms[0].orphan, true);
+  const embedded = extractSignals('<html><body><iframe src="https://form.typeform.com/to/abc"></iframe></body></html>', 'https://s.cl/');
+  assert.deepEqual(embedded.externalForms, ['Typeform']);
+  assert.deepEqual(detectTrackers(extractSignals('<script src="https://static.ads-twitter.com/uwt.js"></script><script>pintrk("load","1")</script>', 'https://s.cl/')).map((t) => t.name).sort(), ['Pinterest Tag', 'X (Twitter) Pixel']);
+});
+
+test('nivel básico y visitante no reciben el detalle de las páginas revisadas', () => {
+  const { basicResult, lockResult } = require('../src/accounts');
+  const base = { score: 50, pages: [{ path: '/x' }], categories: [{ key: 'info', name: 'I', score: 1, items: [{ id: 'a', category: 'info', title: 't', status: 'ok', detail: 'd', evidence: ['/x'] }] }] };
+  assert.equal(basicResult(base).pages, undefined);
+  assert.equal(basicResult(base).categories[0].items[0].evidence, undefined);
+  assert.equal(lockResult(base).pages, undefined);
 });

@@ -27,7 +27,7 @@ OPERATOR_NAME="Razón Social SpA" OPERATOR_RUT="76.123.456-7" \
 OPERATOR_ADDRESS="Calle 123, Santiago" OPERATOR_EMAIL="privacidad@tudominio.cl" \
 node src/server.js              # http://localhost:3000
 
-node test/run.js                # 53 pruebas (incluye prueba E2E con Playwright)
+node test/run.js                # 59 pruebas (incluye prueba E2E con Playwright)
 # Con Playwright global: NODE_PATH=$(npm root -g) node test/run.js
 ```
 
@@ -46,6 +46,9 @@ Se leen del entorno o de un archivo `.env` (ver `.env.example`; `.env` está en 
 | `DATA_DIR` | `./data` | Carpeta del registro (`registry.json`, permisos 600) |
 | `REGISTRY_RETENTION_DAYS` | `730` | Días de conservación del registro de sitios y de las consultas (nombre/correo) |
 | `RENDER_JS` | `always` | `auto` solo renderiza si hace falta; `off` lo desactiva |
+| `AUDIT_CRAWL_PAGES` | `12` | Páginas máximas por revisión (portada + landings, contacto, tienda…). `1` = solo la portada. Tope 30 |
+| `AUDIT_CRAWL_RENDER` | `5` | De esas páginas, cuántas se cargan con el navegador real (las demás se leen como HTML) |
+| `AUDIT_CRAWL_BUDGET_MS` | `40000` | Tiempo máximo del rastreo; al agotarse se entrega lo revisado |
 | `RENDER_AUTOINSTALL` | `1` | `0` evita instalar Playwright/Chromium solo al iniciar |
 | `SMS_PROVIDER` | `twilio`/`console` | `twilio`, `console` (imprime el código en el log, solo desarrollo) o `memory` (tests) |
 | `TWILIO_ACCOUNT_SID`, `TWILIO_AUTH_TOKEN`, `TWILIO_FROM` o `TWILIO_MESSAGING_SERVICE_SID` | — | Credenciales para enviar SMS reales |
@@ -61,6 +64,20 @@ Se leen del entorno o de un archivo `.env` (ver `.env.example`; `.env` está en 
 | `AUDIT_VISITOR_DAILY` | `5` | Revisiones por día sin cuenta (por IP, solo en memoria) |
 | `AUDIT_USER_DAILY` | `15` | Revisiones por día con cuenta. Los administradores no tienen tope |
 | `AUDIT_ALLOW_PRIVATE` | `0` | **Solo pruebas.** Permite auditar `localhost`/redes privadas. Nunca en producción |
+
+## Precisión: rastreo de varias páginas
+
+La revisión no se limita a la portada. Tras cargarla, `src/crawl.js` elige otras páginas del mismo sitio:
+
+- Enlaces de la portada y del `sitemap.xml` (o el indicado en `robots.txt`), priorizando contacto, cotización, suscripción, registro, tienda y landings; como máximo 2 páginas por sección para tener variedad.
+- Cada página se lee como HTML y, según `RENDER_JS`, también con el navegador real (formularios, avisos y cookies creadas por JavaScript).
+- Las direcciones que responden lo mismo que otra página (por ejemplo, la portada para cualquier ruta) no se cuentan dos veces.
+- Se juntan formularios, herramientas de seguimiento y avisos de cookies de **todas** las páginas; cada hallazgo indica en qué páginas ocurre (`evidence`, «Dónde: …»), y el aviso de cookies se exige donde de verdad hay seguimiento.
+- Políticas: se leen hasta 4 documentos (privacidad, cookies, términos); un texto solo cuenta como política si trata de datos personales; si no hay enlace se prueban rutas habituales (`/politica-de-privacidad`, `/privacy`…) y se informa que existe pero no está enlazada; las políticas armadas con JavaScript se vuelven a leer con el navegador.
+- Formularios: el inicio de sesión y la recuperación de clave no exigen casilla; se detectan campos sin `<form>` y formularios incrustados de terceros (Typeform, HubSpot, Google Forms…), que se avisan como no revisables.
+- Más herramientas de seguimiento (Pinterest, X, Snapchat, HubSpot, Mixpanel, Segment, Amplitude, Criteo, Taboola) y sus cookies.
+
+Las cuentas con plantilla completa ven la tabla «Páginas revisadas»; visitantes y cuentas básicas no reciben ese detalle.
 
 ## Registro y espera de 5 horas
 
@@ -168,12 +185,13 @@ src/audit.js      Orquesta la revisión, el registro, la espera y el contacto de
 src/requester.js  Validación de nombre, correo y consentimiento
 src/consultas.js  Registro de consultas (nombre/correo) con retención, exportación y borrado
 src/registry.js   Registro persistente por sitio, espera, retención y purga
-src/analyzer.js   Los 24 criterios, sus pesos y el cálculo del porcentaje
+src/analyzer.js   Los 24 criterios, sus pesos, la fusión de páginas y el cálculo del porcentaje
+src/crawl.js      Descubre otras páginas del sitio (enlaces y sitemap) y las prioriza
 src/net.js        Cliente HTTP con protección SSRF (IP validada al conectar y en cada redirección)
 src/render.js     Navegador real opcional, con validación de cada petición
 src/html.js       Lector de HTML liviano
 public/           Interfaz, política de privacidad y generador de PDF
-test/run.js       53 pruebas: puntajes, registro, espera, contacto, TLS, navegador, SSRF, PDF, autoauditoría, formulario y E2E con Playwright
+test/run.js       59 pruebas: puntajes, registro, espera, contacto, TLS, navegador, SSRF, PDF, autoauditoría, formulario y E2E con Playwright
 ```
 
 ## Cómo se calcula el porcentaje
@@ -181,6 +199,8 @@ test/run.js       53 pruebas: puntajes, registro, espera, contacto, TLS, navegad
 `suma(peso × crédito) / suma(pesos aplicables)`, con crédito 1 (cumple), entre 0 y 1 (parcial) o 0 (no cumple). Lo que no aplica o no se pudo comprobar se excluye y se informa la cobertura. Los pesos están en `src/analyzer.js`.
 
 ## Límites conocidos
+
+- El rastreo revisa como máximo `AUDIT_CRAWL_PAGES` páginas: en sitios grandes se eligen las más probables de pedir datos o usar seguimiento, y el informe dice cuántas páginas más existen. No inicia sesión, no llena formularios ni ve zonas privadas.
 
 - Revisión **automática y referencial**: solo ve lo público; no reemplaza asesoría legal (se indica en pantalla y en el PDF).
 - La detección de cookies/seguimiento analiza el código visible; no puede confirmar con certeza qué se activa antes de aceptar.

@@ -293,6 +293,12 @@ a { color: var(--accent); text-underline-offset: 3px; }
 .item.na .icon { background: var(--na-bg); color: var(--na); }
 .item h5 { margin: 0 0 4px; display: flex; flex-wrap: wrap; align-items: baseline; gap: 2px 12px; font-size: 1.05rem; font-weight: 650; }
 .item p { margin: 0; max-width: 68ch; color: var(--muted); font-size: 1rem; }
+.item p.evidence { margin-top: 4px; font-size: .92rem; color: var(--muted); font-variant-numeric: tabular-nums; }
+.pages-review { margin-top: 20px; }
+.pages-review summary { cursor: pointer; font-weight: 650; }
+.pages-table { width: 100%; margin-top: 12px; border-collapse: collapse; font-size: .95rem; }
+.pages-table th, .pages-table td { padding: 6px 10px 6px 0; text-align: left; border-bottom: 1px solid var(--line); vertical-align: top; }
+.pages-table th { font-weight: 650; color: var(--muted); }
 .tag { font-size: .82rem; font-weight: 700; }
 .item.ok .tag { color: var(--ok); }
 .item.partial .tag { color: var(--partial); }

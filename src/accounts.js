@@ -345,8 +345,9 @@ function tierOf(auth) {
 
 /** Cuenta básica: ve qué criterios cumple y cuáles no, pero sin las explicaciones ni el informe. */
 function basicResult(result) {
+  const { pages, ...rest } = result; // el detalle de qué se vio en cada página es solo para cuentas completas
   return {
-    ...result,
+    ...rest,
     tier: 'basic',
     categories: result.categories.map((c) => ({
       ...c,
@@ -357,7 +358,7 @@ function basicResult(result) {
 
 /** Resultado para visitantes sin cuenta: puntaje y resumen, sin el detalle ni los datos para el PDF. */
 function lockResult(result) {
-  const { categories, ...rest } = result;
+  const { categories, pages, ...rest } = result;
   return {
     ...rest,
     tier: 'locked',

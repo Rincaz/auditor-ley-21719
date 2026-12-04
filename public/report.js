@@ -275,7 +275,8 @@
         const textX = MARGIN + 92;
         const textW = CONTENT_W - 92;
         const titleLines = wrap(item.title, textW, 10.5, true);
-        const detailLines = wrap(item.detail, textW, 9.5, false);
+        const where = (item.evidence || []).map((w) => { try { const u = new URL(w); return `${u.pathname}${u.search}` || '/'; } catch { return String(w); } });
+        const detailLines = wrap(where.length ? `${item.detail} Dónde: ${where.join(', ')}.` : item.detail, textW, 9.5, false);
         const block = titleLines.length * 14 + detailLines.length * 13 + 12;
         ensure(block);
         pdf.text(st.label, MARGIN, y + 11, { size: 8.5, bold: true, color: st.color });

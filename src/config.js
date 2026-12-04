@@ -34,6 +34,17 @@ module.exports = {
     userDaily: int(process.env.AUDIT_USER_DAILY, 15),
   },
 
+  // Rastreo del sitio: además de la portada se revisan otras páginas (landings, contacto, formularios, tienda…).
+  //   crawlPages: máximo de páginas por revisión (1 = solo la portada, tope 30).
+  //   crawlRender: cuántas de ellas se cargan con el navegador real (las demás se leen como HTML).
+  //   crawlBudgetMs: tiempo máximo del rastreo; al agotarse se entrega lo revisado hasta ese momento.
+  crawl: {
+    pages: Math.min(int(process.env.AUDIT_CRAWL_PAGES, 12), 30),
+    render: Math.min(int(process.env.AUDIT_CRAWL_RENDER, 5), 30),
+    budgetMs: int(process.env.AUDIT_CRAWL_BUDGET_MS, 40000),
+    concurrency: 3,
+  },
+
   // Registro de análisis
   dataDir: process.env.DATA_DIR || path.resolve(__dirname, '..', 'data'),
   cooldownHours: num(process.env.AUDIT_COOLDOWN_HOURS, 5),

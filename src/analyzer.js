@@ -35,6 +35,15 @@ const TRACKERS = [
   { name: 'TikTok Pixel', re: /analytics\.tiktok\.com|\bttq\./i },
   { name: 'LinkedIn Insight', re: /snap\.licdn\.com|_linkedin_partner_id/i },
   { name: 'Google Ads / DoubleClick', re: /googleadservices\.com|doubleclick\.net|googlesyndication\.com/i },
+  { name: 'Pinterest Tag', re: /s\.pinimg\.com\/ct|\bpintrk\s*\(|ct\.pinterest\.com/i },
+  { name: 'X (Twitter) Pixel', re: /static\.ads-twitter\.com|analytics\.twitter\.com|\btwq\s*\(/i },
+  { name: 'Snapchat Pixel', re: /sc-static\.net\/scevent|\bsnaptr\s*\(/i },
+  { name: 'HubSpot', re: /js\.hs-scripts\.com|js\.hs-analytics\.net|\b_hsq\b/i },
+  { name: 'Mixpanel', re: /cdn\.mxpnl\.com|api-js\.mixpanel\.com|\bmixpanel\.init\s*\(/i },
+  { name: 'Segment', re: /cdn\.segment\.(com|io)|\banalytics\.load\s*\(/i },
+  { name: 'Amplitude', re: /cdn\.amplitude\.com|\bamplitude\.getInstance\s*\(/i },
+  { name: 'Criteo', re: /static\.criteo\.net|dynamic\.criteo\.com|\bcriteo_q\b/i },
+  { name: 'Taboola / Outbrain', re: /cdn\.taboola\.com|widgets\.outbrain\.com/i },
 ];
 
 // Cookies que dejan estas herramientas: si aparecen sin que nadie haya aceptado nada, el seguimiento ya está activo.
@@ -46,6 +55,11 @@ const TRACKER_COOKIES = [
   { name: 'TikTok Pixel', re: /^_ttp$/ },
   { name: 'LinkedIn Insight', re: /^(li_sugr|bcookie|lidc)$/ },
   { name: 'Google Ads / DoubleClick', re: /^(IDE|test_cookie|_gcl_aw)$/ },
+  { name: 'Pinterest Tag', re: /^(_pin_unauth|_pinterest_ct_ua)$/ },
+  { name: 'HubSpot', re: /^(hubspotutk|__hstc|__hssc|__hssrc)$/ },
+  { name: 'X (Twitter) Pixel', re: /^personalization_id$/ },
+  { name: 'Mixpanel', re: /^mp_.*_mixpanel$/ },
+  { name: 'Segment', re: /^ajs_(user|anonymous)_id$/ },
 ];
 
 const CMP_VENDORS = /cookiebot|onetrust|optanon|osano|cookieyes|cookie-law-info|complianz|cmplz|termly|iubenda|usercentrics|quantcast|trustarc|didomi|klaro|cookieconsent|cookie-notice|borlabs|axeptio|cookiefirst|consentmanager/i;
@@ -58,6 +72,20 @@ const PRIVACY_LINK = /privacidad|privacy|datos personales|proteccion de datos|tr
 const CONSENT_LABEL = /acepto|autorizo|consiento|he leido|estoy de acuerdo|politica de privacidad|privacidad|terminos|datos personales|tratamiento de (mis )?datos|consent|agree|privacy|gdpr/;
 const MARKETING_LABEL = /newsletter|boletin|promocion|ofertas|novedades|marketing|publicidad|suscri/;
 const PERSONAL_FIELD = /e-?mail|correo|telefono|fono|phone|celular|\brut\b|\bdni\b|nombre|apellido|first.?name|last.?name|full.?name|your.?name|(^|\W)name(\W|$)|direccion|address/;
+
+const COOKIE_LINK = /cookie/;
+const TERMS_LINK = /terminos|condiciones (de uso|generales)|aviso legal|informacion legal/;
+// Un texto solo cuenta como política si de verdad habla de datos personales (evita páginas vacías o "404" con código 200).
+const POLICY_RELEVANT = /datos personales|privacidad|privacy|proteccion de datos|tratamiento de datos|politica de cookies|cookies/;
+const EXTERNAL_FORMS = [
+  { name: 'Typeform', re: /typeform\.com/i }, { name: 'HubSpot Forms', re: /hsforms\.(com|net)|share\.hsforms/i },
+  { name: 'Jotform', re: /jotform\.com/i }, { name: 'Google Forms', re: /docs\.google\.com\/forms|forms\.gle/i },
+  { name: 'Tally', re: /tally\.so/i }, { name: 'Mailchimp', re: /list-manage\.com|mailchimp\.com/i },
+  { name: 'Calendly', re: /calendly\.com/i }, { name: 'Formspree', re: /formspree\.io/i },
+  { name: 'Zoho Forms', re: /zohopublic|zfrmz\.com/i }, { name: 'Wufoo / SurveyMonkey', re: /wufoo\.com|surveymonkey\.com/i },
+];
+const LOGIN_HINT = /iniciar sesion|ingresar|ingresa|acceder|log ?in|sign ?in|recuperar|olvid|restablec|reset|forgot/;
+const SIGNUP_HINT = /registr|crear cuenta|nueva cuenta|sign ?up|unete|suscri/;
 
 const BLOCKING_TYPES = new Set(['', 'text/javascript', 'application/javascript', 'module']);
 
@@ -143,12 +171,17 @@ function extractSignals(html, baseUrl) {
     return norm(`${t} ${cb.attrs['aria-label'] || ''} ${cb.attrs.name || ''}`);
   };
 
-  const forms = [];
-  byTag(root, 'form').forEach((form) => {
-    const action = norm(form.attrs.action || '');
-    if (form.attrs.role === 'search' || /search|buscar/.test(action)) return;
-    const fields = byTag(form, 'input', 'textarea', 'select');
-    if (!fields.some(isPersonalInput)) return;
+  const isButton = (f) => (f.tag === 'button') || (f.tag === 'input' && ['submit', 'button', 'image'].includes((f.attrs.type || '').toLowerCase()));
+
+  /** Evalúa un formulario (o un grupo de campos sin <form>) que pide datos personales. */
+  const analyzeForm = (container, fields, action) => {
+    const types = fields.map((f) => (f.attrs.type || (f.tag === 'input' ? 'text' : f.tag)).toLowerCase());
+    const passwords = types.filter((t) => t === 'password').length;
+    const visible = fields.filter((f, i) => !['hidden', 'submit', 'button', 'checkbox', 'image'].includes(types[i])).length;
+    const around = norm(`${action} ${text(container).slice(0, 600)}`);
+    const isRecovery = visible <= 1 && LOGIN_HINT.test(around) && !SIGNUP_HINT.test(around);
+    // Iniciar sesión o recuperar la clave no requiere una casilla de consentimiento: se reconoce para no marcarlo como falla.
+    const kind = (passwords === 1 && visible <= 2 && !SIGNUP_HINT.test(around)) || isRecovery ? 'login' : 'data';
 
     const boxes = fields.filter((f) => f.tag === 'input' && (f.attrs.type || '').toLowerCase() === 'checkbox');
     const labelled = boxes.map((cb) => ({ cb, label: checkboxLabel(cb) }));
@@ -157,14 +190,50 @@ function extractSignals(html, baseUrl) {
       (b) => 'checked' in b.cb.attrs && (CONSENT_LABEL.test(b.label) || MARKETING_LABEL.test(b.label)),
     );
 
-    const near = norm(text(form));
-    const parentText = form.parent && form.parent.tag !== '#root' ? norm(text(form.parent)) : '';
+    const near = norm(text(container));
+    const parentText = container.parent && container.parent.tag !== '#root' ? norm(text(container.parent)) : '';
     const informs =
       PRIVACY_LINK.test(near) ||
-      byTag(form, 'a').some((a) => PRIVACY_LINK.test(norm(`${text(a)} ${a.attrs.href || ''}`))) ||
+      byTag(container, 'a').some((a) => PRIVACY_LINK.test(norm(`${text(a)} ${a.attrs.href || ''}`))) ||
       (parentText.length < 1500 && PRIVACY_LINK.test(parentText));
 
-    forms.push({ hasConsentBox: consentBoxes.length > 0, hasPrecheckedBox: prechecked.length > 0, informs });
+    return { kind, hasConsentBox: consentBoxes.length > 0, hasPrecheckedBox: prechecked.length > 0, informs };
+  };
+
+  const forms = [];
+  byTag(root, 'form').forEach((form) => {
+    const action = norm(form.attrs.action || '');
+    if (form.attrs.role === 'search' || /search|buscar/.test(action)) return;
+    const fields = byTag(form, 'input', 'textarea', 'select');
+    if (!fields.some(isPersonalInput)) return;
+    forms.push(analyzeForm(form, fields, action));
+  });
+
+  // Campos de datos personales fuera de un <form> (comunes en páginas armadas con JavaScript): se agrupan por su contenedor.
+  const groups = new Map();
+  byTag(root, 'input', 'textarea', 'select')
+    .filter((f) => !closest(f, 'form') && isPersonalInput(f))
+    .forEach((input) => {
+      let box = input.parent;
+      for (let depth = 0; box && box.tag !== '#root' && depth < 6; depth += 1) {
+        if (byTag(box, 'button', 'input').some(isButton)) break;
+        box = box.parent;
+      }
+      if (!box || box.tag === '#root' || ['html', 'body'].includes(box.tag) || box.attrs.role === 'search' || closest(input, 'nav')) return;
+      if (!groups.has(box)) groups.set(box, []);
+    });
+  groups.forEach((_, box) => {
+    const fields = byTag(box, 'input', 'textarea', 'select');
+    if (fields.length > 14 || fields.some((f) => closest(f, 'form'))) return;
+    forms.push({ ...analyzeForm(box, fields, ''), orphan: true });
+  });
+
+  // Formularios incrustados de otras empresas (Typeform, HubSpot, Google Forms…): no se puede ver su contenido.
+  const externalForms = [];
+  byTag(root, 'iframe').forEach((f) => {
+    const src = f.attrs.src || f.attrs['data-src'] || '';
+    const hit = EXTERNAL_FORMS.find((x) => x.re.test(src));
+    if (hit && !externalForms.includes(hit.name)) externalForms.push(hit.name);
   });
 
   // Contenido mixto (recursos http dentro de una página https)
@@ -201,6 +270,8 @@ function extractSignals(html, baseUrl) {
     mediaSrc,
     idClass: idClassParts.join('\n').slice(0, 50000),
     mailtos: [...emails],
+    externalForms,
+    title: text(byTag(root, 'title')[0] || { children: [] }).slice(0, 120),
     spa: bodyText.length < 300 && scripts.length > 0,
   };
 }
@@ -249,14 +320,20 @@ function detectConsentManager(signals, live = {}) {
   return { present: vendor || staticBanner, staticBanner, liveText: liveBanner ? norm(live.banner.text || '') : '' };
 }
 
-function findPolicyLinks(signals, limit = 2) {
+/**
+ * Enlaces a documentos legales: primero la política de privacidad, luego la de cookies y los términos.
+ * Se leen hasta `limit` para no quedarse con una sola página (muchos sitios separan privacidad, cookies y términos).
+ */
+function findPolicyLinks(signals, limit = 4) {
   const scored = [];
   const seen = new Set();
   signals.links.forEach((l) => {
     if (!/^https?:/i.test(l.href)) return;
     let score = 0;
-    if (PRIVACY_LINK.test(l.textNorm)) score = 2;
-    else if (PRIVACY_LINK.test(l.hrefNorm)) score = 1;
+    if (PRIVACY_LINK.test(l.textNorm)) score = 4;
+    else if (PRIVACY_LINK.test(l.hrefNorm)) score = 3;
+    else if (COOKIE_LINK.test(l.textNorm) || COOKIE_LINK.test(l.hrefNorm)) score = 2;
+    else if (TERMS_LINK.test(l.textNorm) || TERMS_LINK.test(l.hrefNorm)) score = 1;
     if (!score) return;
     const key = l.href.split('#')[0];
     if (seen.has(key)) return;
@@ -266,15 +343,89 @@ function findPolicyLinks(signals, limit = 2) {
   return scored.sort((a, b) => b.score - a.score).slice(0, limit);
 }
 
+/** ¿El texto de una página realmente trata de datos personales o cookies? */
+const isPolicyText = (t) => t.length >= 400 && POLICY_RELEVANT.test(norm(t));
+
+/**
+ * Junta las señales de varias páginas del sitio en una sola vista.
+ * pages: [{ path, signals }]. Cada formulario queda marcado con la página donde está.
+ */
+function mergeSignals(pages) {
+  const forms = [];
+  const links = [];
+  const scripts = [];
+  const seenLinks = new Set();
+  const seenScripts = new Set();
+  const mails = new Set();
+  const external = new Map();
+  const mixedPages = [];
+  let mixed = 0;
+  const texts = [];
+  const idClass = [];
+
+  pages.forEach(({ path, signals }) => {
+    signals.forms.forEach((f) => forms.push({ ...f, page: path }));
+    signals.links.forEach((l) => {
+      const key = `${l.href}|${l.textNorm}`;
+      if (!seenLinks.has(key)) { seenLinks.add(key); links.push(l); }
+    });
+    signals.scripts.forEach((sc) => {
+      const key = `${sc.src}|${sc.inline.slice(0, 200)}`;
+      if (!seenScripts.has(key)) { seenScripts.add(key); scripts.push(sc); }
+    });
+    signals.mailtos.forEach((m) => mails.add(m));
+    (signals.externalForms || []).forEach((n) => { if (!external.has(n)) external.set(n, []); external.get(n).push(path); });
+    if (signals.mixedContent) { mixed += signals.mixedContent; mixedPages.push(path); }
+    texts.push(signals.bodyText);
+    idClass.push(signals.idClass);
+  });
+
+  const bodyText = texts.join('\n').slice(0, 400000);
+  const home = pages[0].signals;
+  return {
+    ...home,
+    bodyText,
+    bodyNorm: norm(bodyText),
+    textLength: bodyText.length,
+    scripts,
+    links,
+    forms,
+    mixedContent: mixed,
+    mixedPages,
+    idClass: idClass.join('\n').slice(0, 80000),
+    mailtos: [...mails],
+    externalForms: [...external.entries()].map(([name, on]) => ({ name, pages: on })),
+    spa: home.spa,
+  };
+}
+
+/** Une los seguimientos detectados página por página; recuerda en qué páginas aparece cada uno. */
+function mergeTrackers(perPage) {
+  const found = new Map();
+  perPage.forEach(({ path, trackers }) => {
+    trackers.forEach((t) => {
+      const prev = found.get(t.name) || { name: t.name, blocked: true, pages: [] };
+      prev.blocked = prev.blocked && t.blocked;
+      if (!prev.pages.includes(path)) prev.pages.push(path);
+      found.set(t.name, prev);
+    });
+  });
+  return [...found.values()];
+}
+
 /* ------------------------------------------------------------------ */
 /* Evaluación                                                          */
 /* ------------------------------------------------------------------ */
 
-function makeCheck(id, category, principle, weight, title, credit, detail) {
+function makeCheck(id, category, principle, weight, title, credit, detail, evidence = []) {
   let status = 'na';
   if (credit !== null) status = credit >= 0.999 ? 'ok' : credit <= 0.001 ? 'fail' : 'partial';
-  return { id, category, principle, weight, title, credit, status, detail };
+  const where = [...new Set(evidence.filter(Boolean))].slice(0, 8);
+  return { id, category, principle, weight, title, credit, status, detail, evidence: where };
 }
+
+// Páginas (sin repetir) de una lista de elementos marcados con `page` o `pages`.
+const pagesOf = (items) => [...new Set(items.flatMap((x) => (x.pages ? x.pages : [x.page])).filter(Boolean))];
 
 const yesNo = (credit, okMsg, failMsg, partialMsg) => (credit >= 0.999 ? okMsg : credit <= 0.001 ? failMsg : partialMsg || failMsg);
 const list = (items) => (items.length <= 1 ? items.join('') : `${items.slice(0, -1).join(', ')} y ${items[items.length - 1]}`);
@@ -299,21 +450,25 @@ function runChecks(ctx) {
 
   /* ---------- Información clara ---------- */
   const hasPolicyLink = policy.links.length > 0;
-  const readable = policy.fetched.filter((p) => p.ok && p.text.length >= 400);
+  const readable = policy.fetched.filter((p) => p.ok && isPolicyText(p.text));
   const policyOpened = policy.fetched.some((p) => p.ok);
   const policyText = readable.map((p) => p.text).join(' ');
   const policyNorm = norm(policyText);
   const policyUnreadable = hasPolicyLink && readable.length === 0; // existe, pero no pudimos leerla
 
   let linkCredit = 0;
-  let linkDetail = 'No encontramos un enlace a una política de privacidad o de protección de datos en la página principal.';
-  if (hasPolicyLink) {
+  let linkDetail = 'No encontramos un enlace a una política de privacidad o de protección de datos en el sitio ni una página con ese contenido.';
+  if (hasPolicyLink && policy.unlinked) {
+    // La política existe, pero nadie llega a ella desde el sitio: no es "fácil de encontrar".
+    linkCredit = 0.5;
+    linkDetail = 'Existe una política de privacidad, pero el sitio no tiene un enlace visible que lleve a ella.';
+  } else if (hasPolicyLink) {
     linkCredit = policyOpened ? 1 : 0.5;
     linkDetail = policyOpened
       ? `Encontramos el enlace «${policy.links[0].text || 'política de privacidad'}» y la página abre correctamente.`
       : 'Encontramos un enlace a la política, pero la página no se pudo abrir.';
   }
-  add('policy_link', 'info', T, 12, 'Hay una política de privacidad fácil de encontrar', linkCredit, linkDetail);
+  add('policy_link', 'info', T, 12, 'Hay una política de privacidad fácil de encontrar', linkCredit, linkDetail, policy.links.slice(0, 2).map((l) => l.href));
 
   const NA_POLICY = 'No pudimos leer el contenido de la política (puede cargarse con JavaScript), así que este punto no se evaluó.';
   const NO_POLICY = 'Como no hay política de privacidad disponible, esta información no se entrega a las personas.';
@@ -405,12 +560,20 @@ function runChecks(ctx) {
   }
 
   /* ---------- Permiso (formularios) ---------- */
-  const { forms } = signals;
-  const NO_FORMS = 'No encontramos formularios que pidan datos personales en la página principal, por lo que no aplica.';
+  const allForms = signals.forms;
+  // Iniciar sesión o recuperar la clave no necesita casilla de consentimiento.
+  const forms = allForms.filter((f) => f.kind !== 'login');
+  const externals = signals.externalForms || [];
+  const extNote = externals.length
+    ? ` Además hay formularios de otras empresas incrustados (${list(externals.map((e) => e.name))}) cuyo contenido no se puede revisar desde aquí.`
+    : '';
+  const NO_FORMS = allForms.length
+    ? 'Solo encontramos formularios para iniciar sesión o recuperar la clave, que no requieren una casilla de aceptación.'
+    : `No encontramos formularios que pidan datos personales en las páginas revisadas, por lo que no aplica.${extNote}`;
   if (!forms.length) {
-    add('forms_inform', 'consent', C, 6, 'Los formularios avisan cómo se usarán los datos', null, NO_FORMS);
-    add('forms_checkbox', 'consent', C, 6, 'Los formularios piden aceptación expresa (casilla)', null, NO_FORMS);
-    add('forms_prechecked', 'consent', C, 3, 'Ninguna casilla de aceptación viene marcada de antemano', null, NO_FORMS);
+    add('forms_inform', 'consent', C, 6, 'Los formularios avisan cómo se usarán los datos', null, NO_FORMS, pagesOf(externals));
+    add('forms_checkbox', 'consent', C, 6, 'Los formularios piden aceptación expresa (casilla)', null, NO_FORMS, pagesOf(externals));
+    add('forms_prechecked', 'consent', C, 3, 'Ninguna casilla de aceptación viene marcada de antemano', null, NO_FORMS, pagesOf(externals));
   } else {
     const n = forms.length;
     const informed = forms.filter((f) => f.informs).length;
@@ -421,16 +584,19 @@ function runChecks(ctx) {
       yesNo(informed / n,
         one ? 'El formulario que pide datos personales incluye un aviso o enlace a la política de privacidad.' : `Los ${n} formularios que piden datos personales incluyen un aviso o enlace a la política de privacidad.`,
         one ? 'El formulario que pide datos personales no avisa cómo se usarán esos datos.' : `Ninguno de los ${n} formularios que piden datos personales avisa cómo se usarán esos datos.`,
-        `${informed} de ${n} formularios que piden datos personales avisan cómo se usarán esos datos.`));
+        `${informed} de ${n} formularios que piden datos personales avisan cómo se usarán esos datos.`) + extNote,
+      pagesOf(forms.filter((f) => !f.informs)));
     add('forms_checkbox', 'consent', C, 6, 'Los formularios piden aceptación expresa (casilla)', boxed / n,
       yesNo(boxed / n,
         one ? 'El formulario incluye una casilla para aceptar el uso de los datos.' : `Los ${n} formularios incluyen una casilla para aceptar el uso de los datos.`,
         one ? 'El formulario no pide aceptación mediante una casilla.' : `Ninguno de los ${n} formularios pide aceptación mediante una casilla.`,
-        `${boxed} de ${n} formularios piden aceptación mediante una casilla.`));
+        `${boxed} de ${n} formularios piden aceptación mediante una casilla.`),
+      pagesOf(forms.filter((f) => !f.hasConsentBox)));
     add('forms_prechecked', 'consent', C, 3, 'Ninguna casilla de aceptación viene marcada de antemano', pre === 0 ? 1 : 0,
       pre === 0
         ? 'Ninguna casilla de aceptación aparece ya marcada.'
-        : `${pre === 1 ? '1 formulario trae' : `${pre} formularios traen`} casillas de aceptación o de publicidad ya marcadas.`);
+        : `${pre === 1 ? '1 formulario trae' : `${pre} formularios traen`} casillas de aceptación o de publicidad ya marcadas.`,
+      pagesOf(forms.filter((f) => f.hasPrecheckedBox)));
   }
 
   /* ---------- Cookies y seguimiento ---------- */
@@ -440,15 +606,24 @@ function runChecks(ctx) {
   const trackerNames = trackers.map((t) => t.name);
   const NO_TRACK = 'No detectamos herramientas de seguimiento en la página, por lo que no aplica.';
 
+  // Con varias páginas se mira que el aviso esté donde de verdad hay seguimiento (no solo en la portada).
+  const trackerPages = (ctx.pageInfo || []).filter((p) => p.trackers.length);
   if (!trackers.length && !cmp.present) {
     add('cmp_present', 'cookies', L, 8, 'Hay un aviso o panel para elegir sobre las cookies', null, NO_TRACK);
   } else if (!trackers.length) {
     add('cmp_present', 'cookies', L, 8, 'Hay un aviso o panel para elegir sobre las cookies', 1, 'Detectamos un aviso o panel de cookies.');
+  } else if (cmp.present && trackerPages.length > 1 && trackerPages.some((p) => !p.cmp)) {
+    const without = trackerPages.filter((p) => !p.cmp);
+    const withBanner = trackerPages.length - without.length;
+    add('cmp_present', 'cookies', L, 8, 'Hay un aviso o panel para elegir sobre las cookies', withBanner ? Math.max(0.5, withBanner / trackerPages.length) : 0.5,
+      `Hay aviso de cookies, pero no lo vimos en ${without.length} de las ${trackerPages.length} páginas que usan herramientas de seguimiento (${list(trackerNames)}).`,
+      without.map((p) => p.path));
   } else {
     add('cmp_present', 'cookies', L, 8, 'Hay un aviso o panel para elegir sobre las cookies', cmp.present ? 1 : 0,
       cmp.present
         ? `Detectamos un aviso o panel de cookies. Herramientas de seguimiento encontradas: ${list(trackerNames)}.`
-        : `Encontramos herramientas de seguimiento (${list(trackerNames)}) pero ningún aviso o panel para elegir sobre las cookies.`);
+        : `Encontramos herramientas de seguimiento (${list(trackerNames)}) pero ningún aviso o panel para elegir sobre las cookies.`,
+      cmp.present ? [] : pagesOf(trackers));
   }
 
   if (!trackers.length) {
@@ -465,7 +640,7 @@ function runChecks(ctx) {
         ? `${names} ${verb} directamente en la página; no pudimos confirmar que esperen el permiso de la persona.`
         : `${names} ${verb} apenas se abre la página, sin pedir permiso antes.`;
     }
-    add('trackers_before', 'cookies', L, 8, 'Las herramientas de seguimiento esperan el permiso antes de activarse', credit, detail);
+    add('trackers_before', 'cookies', L, 8, 'Las herramientas de seguimiento esperan el permiso antes de activarse', credit, detail, pagesOf(active));
   }
 
   if (!cmp.present) {
@@ -549,7 +724,8 @@ function runChecks(ctx) {
     add('mixed_content', 'security', S, 3, 'Todo el contenido se carga de forma segura', signals.mixedContent === 0 ? 1 : 0,
       signals.mixedContent === 0
         ? 'Todo el contenido de la página se carga por conexión cifrada.'
-        : `${signals.mixedContent === 1 ? '1 elemento de la página se carga' : `${signals.mixedContent} elementos de la página se cargan`} sin cifrar.`);
+        : `${signals.mixedContent === 1 ? '1 elemento del sitio se carga' : `${signals.mixedContent} elementos del sitio se cargan`} sin cifrar.`,
+      signals.mixedPages || []);
   }
 
   if (policyUnreadable) {
@@ -608,6 +784,6 @@ function summarize(checks) {
 }
 
 module.exports = {
-  extractSignals, detectTrackers, detectConsentManager, findPolicyLinks,
+  extractSignals, detectTrackers, detectConsentManager, findPolicyLinks, mergeSignals, mergeTrackers, isPolicyText,
   runChecks, summarize, scoreOf, levelOf, norm, CATEGORIES,
 };
